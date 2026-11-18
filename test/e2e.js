@@ -4,7 +4,7 @@ const { chromium } = require("playwright"), path = require("path"), fs = require
 const FIX = process.env.CX_FIXTURES || "/mnt/user-data/attachments/dbc1f7b3-4804-52b2-90dd-81d64366099f/";
 const OUT = process.env.CX_OUT || "/tmp/claude-0/-home-claude/dbc1f7b3-4804-52b2-90dd-81d64366099f/scratchpad/";
 const F = { florent: "031acc03-CX_Stains-florent.gpx", romain: "a4a2d99f-CX_Stains_Romain.gpx", vlad: "f1cf66fb-Cx_Stains_VLAD.gpx", antoine: "3aaca279-Stains_Gravel20261115132925-antoine.gpx" };
-const SECT = [["14:42:38", "technique", "épingle + chicane"], ["14:43:06", "technique", "sable"], ["14:43:22", "technique", "classique"], ["14:44:40", "roulant", ""], ["14:44:52", "technique", "classique"], ["14:45:26", "roulant", ""], ["14:47:22", "technique", "classique"], ["14:47:55", "roulant", ""], ["14:48:25", "technique", "classique"], ["14:48:55", "roulant", ""]];
+const SECT = [["14:42:38", "technique", "escaliers"], ["14:43:06", "technique", "sable"], ["14:43:22", "technique", ""], ["14:44:40", "roulant", ""], ["14:44:52", "technique", ""], ["14:45:26", "roulant", ""], ["14:47:22", "technique", ""], ["14:47:55", "roulant", ""], ["14:48:25", "technique", ""], ["14:48:55", "roulant", ""]];
 const ok = (c, m) => { console.log((c ? "OK   " : "FAIL ") + m); if (!c) process.exitCode = 1; };
 (async () => {
   const b = await chromium.launch(), ctx = await b.newContext({ viewport: { width: 1360, height: 950 }, timezoneId: "Europe/Paris", locale: "fr-FR" }), p = await ctx.newPage(), errs = [];
@@ -24,7 +24,7 @@ const ok = (c, m) => { console.log((c ? "OK   " : "FAIL ") + m); if (!c) process
     await p.fill(`input[data-f="time"][data-i="${j}"]`, SECT[k][0]); await p.press(`input[data-f="time"][data-i="${j}"]`, "Tab");
     const j2 = await p.evaluate((l) => document.querySelector(`input[data-f="label"][value="${l}"]`).dataset.i, "k" + k);
     await p.selectOption(`select[data-i="${j2}"][data-f="category"]`, SECT[k][1]);
-    await p.fill(`input[data-f="sub"][data-i="${j2}"]`, SECT[k][2]); await p.press(`input[data-f="sub"][data-i="${j2}"]`, "Tab");
+    if (SECT[k][1] === "technique") await p.selectOption(`select[data-f="sub"][data-i="${j2}"]`, SECT[k][2]);
     await p.fill(`input[data-f="label"][data-i="${j2}"]`, ""); await p.press(`input[data-f="label"][data-i="${j2}"]`, "Tab");
     // on remet un libellé non vide pour distinguer les lignes déjà traitées
     await p.fill(`input[data-f="label"][data-i="${j2}"]`, "k" + k); await p.press(`input[data-f="label"][data-i="${j2}"]`, "Tab");
@@ -32,7 +32,7 @@ const ok = (c, m) => { console.log((c ? "OK   " : "FAIL ") + m); if (!c) process
   const secs = await p.evaluate(() => __CXA__.S.draft.circuit.sectors.map((s) => [s.start_m, s.category, s.sub]));
   console.log("secteurs :", JSON.stringify(secs.map((s) => s.join(":"))));
   ok(secs.length === 11, "11 secteurs construits à partir des horodatages");
-  ok(secs[2][2] === "sable" && secs[1][2] === "épingle + chicane", "sous-catégories conservées (sable, épingle + chicane)");
+  ok(secs[2][2] === "sable" && secs[1][2] === "escaliers", "sous-catégories conservées (sable, escaliers)");
   await p.screenshot({ path: OUT + "e2e_circuit.png", fullPage: true });
   await p.fill("#cName", "CX Stains test"); await p.press("#cName", "Tab"); await p.click('[data-act="save-circuit"]');
   ok(await p.evaluate(() => JSON.parse(localStorage.getItem("cxa.circuits.v1") || "[]").length === 1), "circuit enregistré dans le navigateur");
@@ -48,6 +48,11 @@ const ok = (c, m) => { console.log((c ? "OK   " : "FAIL ") + m); if (!c) process
   await p.screenshot({ path: OUT + "e2e_course.png", fullPage: true });
   // 3 · résultats + comparaison à l'implémentation Python
   await p.click('[data-act="go-results"]'); await p.waitForSelector(".kpi"); await p.screenshot({ path: OUT + "e2e_results.png", fullPage: true });
+  { // export partageable puis réouverture dans une nouvelle page : doit afficher les résultats (issue #6)
+    const [dl] = await Promise.all([p.waitForEvent("download"), p.click('[data-act="dl-share"]')]); const f = OUT + "e2e_shared.html"; await dl.saveAs(f);
+    const q = await b.newPage({ viewport: { width: 1400, height: 1000 } }), e2 = []; q.on("pageerror", (e) => e2.push(e.message)); await q.goto("file://" + f); await q.waitForTimeout(1500);
+    ok(e2.length === 0 && (await q.$(".kpi")) !== null, "page partageable : s'ouvre sur les résultats " + JSON.stringify(e2.slice(0, 2))); await q.screenshot({ path: OUT + "e2e_shared.png" }); await q.close();
+  }
   { const evo = await p.evaluate(() => [...document.querySelectorAll(".card")].find((c) => /Évolution de la course/.test(c.textContent)).querySelector("svg").textContent); ok(/dép\./.test(evo) && /T0/.test(evo) && /T1/.test(evo), "évolution Stains : dép., T0 (départ avant la ligne), T1…"); }
   const py = fs.readFileSync("/home/claude/cx_poc/out/results_tours.csv", "utf8").trim().split("\n"), h = py[0].split(","); let maxd = 0;
   const lapsJS = await p.evaluate(() => __CXA__.S.results.laps.map((l) => [__CXA__.S.results.riders.find((r) => r.id === l.rider).name.toLowerCase(), l.lap, l.duration_s]));

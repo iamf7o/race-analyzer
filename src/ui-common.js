@@ -88,5 +88,23 @@
     }
     return out;
   };
+  // zoom (molette, boutons) et déplacement (glisser) d'une carte SVG ; `view` conserve le cadrage entre deux rendus
+  U.zoomCtl = '<div class="zoomctl"><button type="button" data-zoom="in" title="Zoom avant">+</button><button type="button" data-zoom="out" title="Zoom arrière">−</button><button type="button" data-zoom="reset" title="Vue d\'ensemble">⤢</button></div>';
+  U.attachZoom = function (svg, view) {
+    if (!svg || !svg.viewBox || !svg.viewBox.baseVal) return;
+    const vb = svg.viewBox.baseVal, W = vb.width, H = vb.height; if (!view.w) Object.assign(view, { x: 0, y: 0, w: W, h: H });
+    const clamp = () => { view.x = Math.min(Math.max(0, view.x), W - view.w); view.y = Math.min(Math.max(0, view.y), H - view.h); };
+    const apply = () => { clamp(); svg.setAttribute("viewBox", view.x + " " + view.y + " " + view.w + " " + view.h); };
+    const zoomAt = (fx, fy, f) => { const nw = Math.min(W, Math.max(W / 16, view.w * f)), nh = nw * H / W; view.x += (view.w - nw) * fx; view.y += (view.h - nh) * fy; view.w = nw; view.h = nh; apply(); };
+    apply();
+    svg.addEventListener("wheel", (e) => { e.preventDefault(); const r = svg.getBoundingClientRect(); zoomAt((e.clientX - r.left) / r.width, (e.clientY - r.top) / r.height, e.deltaY < 0 ? 0.8 : 1.25); }, { passive: false });
+    let drag = null;
+    svg.addEventListener("pointerdown", (e) => { if (e.button === 0) drag = { x: e.clientX, y: e.clientY, vx: view.x, vy: view.y, moved: false }; });
+    svg.addEventListener("pointermove", (e) => { if (!drag) return; const r = svg.getBoundingClientRect(), dx = e.clientX - drag.x, dy = e.clientY - drag.y; if (!drag.moved && Math.hypot(dx, dy) < 5) return; drag.moved = true; view.x = drag.vx - dx * view.w / r.width; view.y = drag.vy - dy * view.h / r.height; apply(); if (U.hideTip) U.hideTip(); });
+    const end = () => { if (drag && drag.moved) { svg.__dragged = true; setTimeout(() => (svg.__dragged = false), 60); } drag = null; };
+    svg.addEventListener("pointerup", end); svg.addEventListener("pointerleave", end);
+    svg.addEventListener("click", (e) => { if (svg.__dragged) { svg.__dragged = false; e.stopImmediatePropagation(); e.preventDefault(); } }, true);
+    if (svg.parentNode) svg.parentNode.querySelectorAll("[data-zoom]").forEach((b) => (b.onclick = (e) => { e.stopPropagation(); if (b.dataset.zoom === "reset") { Object.assign(view, { x: 0, y: 0, w: W, h: H }); apply(); } else zoomAt(0.5, 0.5, b.dataset.zoom === "in" ? 0.6 : 1 / 0.6); }));
+  };
   root.CXUI = U;
 })(typeof window !== "undefined" ? window : globalThis);

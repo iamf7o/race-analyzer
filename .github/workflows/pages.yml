@@ -1,11 +1,9 @@
-# Publie l'outil sur GitHub Pages à chaque push sur main.
+# Publie l'outil sur GitHub Pages (lancement manuel depuis l'onglet Actions).
 # À activer une fois : Settings > Pages > Build and deployment > Source : « GitHub Actions ».
 # (Sur l'offre gratuite, GitHub Pages exige un dépôt public : voir docs/GIT.md.)
 name: Pages
 on:
-  push:
-    branches: [main]
-  workflow_dispatch:
+  workflow_dispatch:   # déclenchement manuel (onglet Actions) : évite un échec rouge tant que Pages n'est pas activé
 permissions:
   contents: read
   pages: write

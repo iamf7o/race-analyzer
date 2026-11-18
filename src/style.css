@@ -46,3 +46,5 @@ svg text{fill:var(--muted);font-size:11px}svg .axis{stroke:var(--line)}svg .grid
 .flag{color:#e8590c;font-size:11px}.legend{display:flex;gap:12px;flex-wrap:wrap;align-items:center;color:var(--muted);font-size:12px;margin-top:6px}
 .legend i{display:inline-block;width:14px;height:6px;border-radius:3px;margin-right:5px;vertical-align:middle}.note{color:var(--muted);font-size:12px}
 table.edit input[type=text],table.edit input[type=number],table.edit select{padding:3px 6px}
+
+.mapwrap{position:relative}.mapwrap svg{touch-action:none}.zoomctl{position:absolute;top:8px;right:8px;display:flex;flex-direction:column;gap:4px;z-index:2}.zoomctl button{width:32px;height:32px;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--ink);font-size:18px;line-height:1;cursor:pointer}.zoomctl button:hover{border-color:var(--ink)}

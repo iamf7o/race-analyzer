@@ -62,7 +62,7 @@
       const p0 = XY[0], p1 = XY[3], ang = Math.atan2(-(p1[1] - p0[1]), p1[0] - p0[0]);
       g += `<g transform="translate(${X(p0[0])},${Y(p0[1])}) rotate(${ang * 180 / Math.PI})"><line x1="0" y1="-14" x2="0" y2="14" stroke="#c2255c" stroke-width="3"/><polygon points="14,0 4,-6 4,6" fill="#c2255c"/></g><text x="${X(p0[0]) + 6}" y="${Y(p0[1]) + 28}" style="fill:#c2255c;font-weight:700">arrivée</text>`;
       if (st.bg) g += `<text x="${W - 6}" y="${H - 6}" text-anchor="end" style="font-size:10px">${U.baseAttr()}</text>`;
-      return `<div class="mapwrap"><svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Plan du circuit avec secteurs">${g}</svg></div><div class="legend">${colors ? legend : ["roulant", "technique", "sable"].map((c) => `<span><i style="background:${CAT[c]}"></i>${c}</span>`).join("")}<label class="chk"><input type="checkbox" data-act="bg" ${st.bg ? "checked" : ""}> fond de carte (internet)</label>${U.baseSelect()}<span class="note">clic sur un secteur pour le sélectionner</span></div>`;
+      return `<div class="mapwrap">${U.zoomCtl}<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Plan du circuit avec secteurs">${g}</svg></div><div class="legend">${colors ? legend : ["roulant", "technique", "sable"].map((c) => `<span><i style="background:${CAT[c]}"></i>${c}</span>`).join("")}<label class="chk"><input type="checkbox" data-act="bg" ${st.bg ? "checked" : ""}> fond de carte (internet)</label>${U.baseSelect()}<span class="note">clic sur un secteur pour le sélectionner</span></div>`;
     }
 
     /* ---------- rendu ---------- */
@@ -165,7 +165,7 @@
       const y = scrollY; renderControls();
       Q("view").innerHTML = st.tab === "summary" ? renderSummary() : st.tab === "sectors" ? renderSectors() : renderDeep();
       U.wireCharts(Q("view"));
-      if (st.tab === "deep") { const g = (id) => rootEl.querySelector("#" + id);
+      if (st.tab === "deep") { const mv = rootEl.querySelector(".mapwrap svg"); if (mv) U.attachZoom(mv, st.mapView || (st.mapView = {})); const g = (id) => rootEl.querySelector("#" + id);
         g("ddr") && (g("ddr").onchange = (e) => { st.dd.rider = e.target.value; render(); }); g("ddl") && (g("ddl").onchange = (e) => { st.dd.lap = e.target.value; render(); });
         g("dds") && (g("dds").onchange = (e) => { st.dd.sector = e.target.value ? +e.target.value : null; render(); });
         g("ddc") && (g("ddc").onchange = (e) => { st.dd.cmp = e.target.value; st.dd.cmpLap = "avg"; render(); }); g("ddcl") && (g("ddcl").onchange = (e) => { st.dd.cmpLap = e.target.value; render(); }); }
