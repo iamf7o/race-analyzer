@@ -1,0 +1,98 @@
+// Tests du moteur sur données synthétiques (aucun GPX réel requis) : node --test test/
+const test = require("node:test"), assert = require("node:assert/strict"), E = require("../src/engine.js");
+
+// circuit synthétique : ellipse 300 x 150 m ; un coureur roule à vitesse v(s) (1 point/s)
+const LAT0 = 48.96, LON0 = 2.38, proj = E.makeProjection(LAT0, LON0);
+const N = 20000, A = 300, B = 150, cum = [0], pts = [];
+for (let i = 0; i <= N; i++) { const th = (i / N) * 2 * Math.PI; pts.push([A * Math.cos(th), B * Math.sin(th)]); if (i) cum.push(cum[i - 1] + Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1])); }
+const PERIM = cum[N];
+const xyAt = (s) => { s = ((s % PERIM) + PERIM) % PERIM; let lo = 0, hi = N; while (lo < hi) { const m = (lo + hi) >> 1; if (cum[m] < s) lo = m + 1; else hi = m; } const j = Math.max(1, lo), f = (s - cum[j - 1]) / (cum[j] - cum[j - 1]); return [pts[j - 1][0] + f * (pts[j][0] - pts[j - 1][0]), pts[j - 1][1] + f * (pts[j][1] - pts[j - 1][1])]; };
+const T0 = Date.UTC(2026, 10, 15, 13, 0, 0) / 1000;
+function ride({ laps = 3, v = () => 6, startS = 0, offset = [0, 0], gapAt = null, stand = 0 }) {
+  const out = []; let s = startS, t = 0; const total = startS + laps * PERIM;
+  for (let q = 0; q < stand; q++) { const [x, y] = xyAt(s), g = proj.inv(x, y); out.push({ t: T0 + t, lat: g[0], lon: g[1], ele: 100 }); t += 1; }
+  while (s < total) { const [x, y] = xyAt(s); if (!(gapAt && t >= gapAt[0] && t < gapAt[1])) { const g = proj.inv(x + offset[0], y + offset[1]); out.push({ t: T0 + t, lat: g[0], lon: g[1], ele: 100 }); } s += v(s % PERIM); t += 1; }
+  return out;
+}
+const gpxText = (points) => `<?xml version="1.0"?><gpx><trk><name>x</name><trkseg>${points.map((p) => `<trkpt lat="${p.lat}" lon="${p.lon}"><ele>${p.ele}</ele><time>${new Date(p.t * 1000).toISOString()}</time></trkpt>`).join("")}</trkseg></trk></gpx>`;
+const slowSector = (s) => (s >= 400 && s < 500 ? 3 : 6);
+
+function makeCircuit() {
+  const pts = ride({ laps: 3, startS: 0 }), tr = E.prepareTrack(pts, proj);
+  return E.buildCircuit({ track: tr, proj, tLine: 0.5 + 0, refLap: "auto", name: "Ellipse", version: "1", sectors: [{ category: "roulant" }, { s: 400, category: "technique", sub: "sable" }, { s: 500, category: "roulant" }] });
+}
+
+test("parseGPX lit les points horodatés et ignore ceux sans heure", () => {
+  const g = E.parseGPX(`<gpx><trk><trkseg><trkpt lat="48.1" lon="2.1"><time>2026-11-15T13:00:00Z</time></trkpt><trkpt lat="48.1" lon="2.1"/><trkpt lat="48.1" lon="2.1"><ele>5</ele></trkpt></trkseg></trk></gpx>`);
+  assert.equal(g.points.length, 1); assert.equal(g.warnings.length, 1);
+});
+test("circuit : longueur et secteurs construits depuis une trace", () => {
+  const c = makeCircuit(); assert.ok(Math.abs(c.length_m - PERIM) < 8, "longueur " + c.length_m + " vs " + PERIM);
+  assert.equal(c.sectors.length, 3); assert.equal(c.sectors[1].sub, "sable"); assert.ok(Math.abs(c.sectors[1].start_m - 400) <= 1);
+});
+test("tours et temps de secteur exacts sur une course synthétique", () => {
+  const c = E.stripMeta(makeCircuit());
+  const D = E.computeRace({ circuit: c, race: { name: "t", tz_offset_min: 60 }, riders: [{ id: "a", name: "A", points: ride({ laps: 4, v: slowSector, startS: 120 }) }] });
+  const laps = D.laps.filter((l) => l.rider === "a"); assert.equal(laps.length, 3, "3 tours complets (4 tours roulés, départ décalé)");
+  const expected = (PERIM - 100) / 6 + 100 / 3; laps.forEach((l) => assert.ok(Math.abs(l.duration_s - expected) < 1.5, "tour " + l.duration_s + " vs " + expected));
+  const sand = D.results.filter((r) => r.sector === 2); sand.forEach((r) => assert.ok(Math.abs(r.duration_s - 100 / 3) < 1.5, "secteur lent " + r.duration_s));
+  const sum = D.results.filter((r) => r.lap === 1).reduce((s, r) => s + r.duration_s, 0); assert.ok(Math.abs(sum - laps[0].duration_s) < 1e-6, "somme des secteurs = durée du tour");
+});
+test("une trace sans rapport avec le circuit est rejetée avec un message clair", () => {
+  const c = E.stripMeta(makeCircuit());
+  const far = ride({ laps: 3, offset: [5000, 5000] });
+  const D = E.computeRace({ circuit: c, race: { name: "t" }, riders: [{ id: "b", name: "B", points: far }, { id: "c", name: "C", points: [] }] });
+  assert.equal(D.riders[0].status, "rejeté"); assert.match(D.riders[0].warnings.join(" "), /Aucun tour complet|circuit différent/); assert.equal(D.riders[1].status, "rejeté"); assert.equal(D.laps.length, 0);
+});
+test("un trou de signal est signalé, sans faux tour", () => {
+  const c = E.stripMeta(makeCircuit());
+  const D = E.computeRace({ circuit: c, race: { name: "t" }, riders: [{ id: "g", name: "G", points: ride({ laps: 3, gapAt: [100, 108] }) }] });
+  assert.equal(D.riders[0].status, "à vérifier"); assert.match(D.riders[0].warnings.join(" "), /trou/);
+});
+test("déterminisme : mêmes entrées, mêmes sorties", () => {
+  const c = E.stripMeta(makeCircuit()), riders = [{ id: "a", name: "A", points: ride({ laps: 3, v: slowSector }) }];
+  const strip = (D) => { const o = JSON.parse(JSON.stringify(D)); delete o.generated_utc; return JSON.stringify(o); };
+  assert.equal(strip(E.computeRace({ circuit: c, race: { name: "t" }, riders })), strip(E.computeRace({ circuit: c, race: { name: "t" }, riders })));
+});
+test("horodatages non monotones : les doublons sont écartés", () => {
+  const p = ride({ laps: 2 }); p.splice(10, 0, { ...p[10] }); const tr = E.prepareTrack(p, proj); assert.equal(tr.dropped, 1);
+});
+test("proposition de secteurs : déterministe et couvrant tout le circuit", () => {
+  const c = makeCircuit(), tracks = [E.prepareTrack(ride({ laps: 4, v: slowSector }), proj)];
+  const a = E.suggestSectors(c, tracks), b = E.suggestSectors(c, tracks); assert.deepEqual(a, b); assert.equal(a[0].s, 0);
+});
+test("contrat : un circuit exporté se recharge et donne le même résultat", () => {
+  const c = makeCircuit(), c2 = JSON.parse(JSON.stringify(E.stripMeta(c))), pts = ride({ laps: 3 });
+  const f = (cc) => E.computeRace({ circuit: cc, race: { name: "t" }, riders: [{ id: "a", name: "A", points: pts }] }).laps.map((l) => l.duration_s);
+  assert.deepEqual(f(E.stripMeta(c)), f(c2)); assert.equal(c2.schema_version, 1); assert.equal(c2.kind, "cx-circuit");
+});
+
+// ---- départ distinct de la ligne, fin par durée, abandon ----
+const CATS = [{ id: "c", label: "Cat", duration_min: 10 }];
+const race = (pts, extra) => E.computeRace({ circuit: E.stripMeta(makeCircuit()), race: { name: "t", tz_offset_min: 0, categories: CATS }, riders: pts.map((p, i) => ({ id: "r" + i, name: "R" + i, category: "c", points: p })), ...extra });
+test("départ 120 m après la ligne : tour de départ, coup de feu détecté, fin au premier passage après 10 min", () => {
+  const D = race([ride({ laps: 4, startS: 120, stand: 20 })]), c = D.categories[0];
+  assert.match(c.gun_source, /détecté/); assert.ok(Math.abs(c.start_m - 120) < 15, "départ " + c.start_m);
+  assert.equal(D.start_laps.length, 1); assert.ok(Math.abs(D.start_laps[0].covered_m - (PERIM - 120)) < 15);
+  const gun = c.gun_utc - T0, lap = PERIM / 6, first = 20 + (PERIM - 120) / 6; let expect = first, n = 1; while (expect < gun + 600) { expect += lap; n++; }
+  const r = D.riders[0]; assert.equal(r.finished, true); assert.equal(r.race_laps, n); assert.ok(Math.abs(r.race_time_s - (expect - gun)) < 2.5, r.race_time_s + " vs " + (expect - gun));
+  assert.equal(D.classification[0].rank, 1);
+});
+test("départ 50 m avant la ligne : pas de tour de départ, tours comptés depuis la ligne", () => {
+  const D = race([ride({ laps: 4, startS: PERIM - 50, stand: 20 })]); assert.equal(D.start_laps.length, 0); assert.ok(D.riders[0].laps_detected >= 2);
+});
+test("abandon : tours complets analysés, pas de temps de course, les autres coureurs inchangés", () => {
+  const full = ride({ laps: 4, startS: 120, stand: 20 }), cut = ride({ laps: 2.5, startS: 120, stand: 20 });
+  const D = race([full, cut]), a = D.riders[0], b = D.riders[1];
+  assert.equal(b.finished, false); assert.equal(b.race_time_s, null); assert.ok(b.laps_detected >= 1); assert.match(b.info.join(" "), /Abandon/);
+  assert.equal(a.finished, true); const alone = race([full]).riders[0]; assert.equal(a.race_time_s, alone.race_time_s);
+  assert.deepEqual(D.classification.map((x) => x.name), ["R0", "R1"]); assert.equal(D.classification[1].rank, null);
+});
+test("coup de feu saisi : prioritaire sur la détection", () => {
+  const pts = ride({ laps: 4, startS: 120, stand: 20 }), D = race([pts], { race: { name: "t", tz_offset_min: 0, categories: [{ id: "c", label: "Cat", duration_min: 10, gun_local_s: (T0 % 86400) + 20 }] } });
+  assert.equal(D.categories[0].gun_source, "saisi"); assert.ok(Math.abs(D.categories[0].gun_utc - (T0 + 20)) < 1);
+});
+test("sans catégorie : comportement historique (pas de coup de feu ni de classement)", () => {
+  const D = E.computeRace({ circuit: E.stripMeta(makeCircuit()), race: { name: "t" }, riders: [{ id: "a", name: "A", points: ride({ laps: 3 }) }] });
+  assert.equal(D.classification.length, 0); assert.equal(D.start_laps.length, 0); assert.equal(D.riders[0].race_laps, null);
+});

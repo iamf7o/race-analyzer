@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Cyclocross Analyzer</title>
+<link rel="stylesheet" href="src/style.css">
+</head>
+<body>
+<header>
+  <h1>Cyclocross Analyzer</h1>
+  <div class="sub">Tout se calcule dans votre navigateur : vos fichiers GPX ne sont envoyés nulle part.</div>
+</header>
+<div class="wrap">
+  <div class="tabs" id="tabs"></div>
+  <div id="view"></div>
+  <p class="note" style="margin-top:18px">Les temps sont calculés depuis les traces GPX projetées sur le tour de référence du circuit. Incertitude estimée ≈ ±1 s par secteur (hypothèse de ±3 m de bruit GPS à chaque limite, non mesurée). Moteur déterministe, sans IA.</p>
+</div>
+<div id="tip"></div>
+<script>window.__SAMPLE__ = /*__SAMPLE__*/null;</script>
+<script src="src/engine.js"></script>
+<script src="src/ui-common.js"></script>
+<script src="src/results-view.js"></script>
+<script src="src/app.js"></script>
+</body>
+</html>

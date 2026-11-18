@@ -1,0 +1,14 @@
+# Données personnelles : ne jamais versionner les traces ni les résultats d'une course
+*.gpx
+*.fit
+*.tcx
+*.results.json
+partages/
+fixtures/
+
+# Outils
+node_modules/
+.DS_Store
+Thumbs.db
+*.log
+.env
