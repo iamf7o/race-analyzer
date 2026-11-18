@@ -42,4 +42,4 @@ Un `circuit.json` peut être réutilisé pour toute course sur le même tracé. 
 ## Développement et publication
 - `npm test` (tests unitaires) · `node build.js` (page autonome `dist/cx-analyzer.html`).
 - Dépôt Git : les GPX, les résultats de course et les pages partageables sont exclus par `.gitignore` (données personnelles).
-- Publication : le workflow `.github/workflows/pages.yml` déploie l'outil sur GitHub Pages à chaque push sur `main` (voir `docs/GIT.md`).
+- Publication : le workflow `.github/workflows/pages.yml` déploie l'outil sur GitHub Pages (lancement manuel depuis l'onglet Actions, une fois Pages activé : voir `docs/GIT.md`).
