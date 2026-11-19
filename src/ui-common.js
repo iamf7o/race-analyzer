@@ -84,12 +84,12 @@
     let out = ""; const x0 = Math.floor(tx(bbox.minLon, z)), x1 = Math.floor(tx(bbox.maxLon, z)), y0 = Math.floor(ty(bbox.maxLat, z)), y1 = Math.floor(ty(bbox.minLat, z));
     for (let x = x0; x <= x1; x++) for (let y = y0; y <= y1; y++) {
       const nw = toSVG(latOf(y, z), lonOf(x, z)), se = toSVG(latOf(y + 1, z), lonOf(x + 1, z));
-      out += `<image href="${U.tileURL(z, x, y)}" onerror="this.style.display='none'" referrerpolicy="no-referrer" x="${nw[0].toFixed(1)}" y="${nw[1].toFixed(1)}" width="${(se[0] - nw[0] + 0.6).toFixed(1)}" height="${(se[1] - nw[1] + 0.6).toFixed(1)}" preserveAspectRatio="none" opacity="1"/>`;
+      out += `<image draggable="false" pointer-events="none" href="${U.tileURL(z, x, y)}" onerror="this.style.display='none'" referrerpolicy="no-referrer" x="${nw[0].toFixed(1)}" y="${nw[1].toFixed(1)}" width="${(se[0] - nw[0] + 0.6).toFixed(1)}" height="${(se[1] - nw[1] + 0.6).toFixed(1)}" preserveAspectRatio="none" opacity="1"/>`;
     }
     return out;
   };
   // zoom (molette, boutons) et déplacement (glisser) d'une carte SVG ; `view` conserve le cadrage entre deux rendus
-  U.zoomCtl = '<div class="zoomctl"><button type="button" data-zoom="in" title="Zoom avant">+</button><button type="button" data-zoom="out" title="Zoom arrière">−</button><button type="button" data-zoom="reset" title="Vue d\'ensemble">⤢</button></div>';
+  U.zoomCtl = '<div class="zoomctl"><button type="button" data-zoom="in" title="Zoom avant">+</button><button type="button" data-zoom="out" title="Zoom arrière">−</button><button type="button" data-zoom="reset" title="Vue d\'ensemble">⤢</button><span class="panpad"><button type="button" data-pan="u" title="Haut">▲</button><button type="button" data-pan="l" title="Gauche">◀</button><button type="button" data-pan="r" title="Droite">▶</button><button type="button" data-pan="d" title="Bas">▼</button></span></div>';
   U.attachZoom = function (svg, view) {
     if (!svg || !svg.viewBox || !svg.viewBox.baseVal) return;
     const vb = svg.viewBox.baseVal, W = vb.width, H = vb.height; if (!view.w) Object.assign(view, { x: 0, y: 0, w: W, h: H });
@@ -99,12 +99,15 @@
     apply();
     svg.addEventListener("wheel", (e) => { e.preventDefault(); const r = svg.getBoundingClientRect(); zoomAt((e.clientX - r.left) / r.width, (e.clientY - r.top) / r.height, e.deltaY < 0 ? 0.8 : 1.25); }, { passive: false });
     let drag = null;
-    svg.addEventListener("pointerdown", (e) => { if (e.button === 0) drag = { x: e.clientX, y: e.clientY, vx: view.x, vy: view.y, moved: false }; });
+    svg.style.userSelect = "none"; svg.style.webkitUserSelect = "none"; svg.style.touchAction = "none";
+    svg.addEventListener("dragstart", (e) => e.preventDefault());          // pas de « glisser-déposer d'image » du navigateur sur les tuiles
+    svg.addEventListener("pointerdown", (e) => { if (e.button !== 0) return; drag = { x: e.clientX, y: e.clientY, vx: view.x, vy: view.y, moved: false }; try { svg.setPointerCapture(e.pointerId); } catch (_) {} });
     svg.addEventListener("pointermove", (e) => { if (!drag) return; const r = svg.getBoundingClientRect(), dx = e.clientX - drag.x, dy = e.clientY - drag.y; if (!drag.moved && Math.hypot(dx, dy) < 5) return; drag.moved = true; view.x = drag.vx - dx * view.w / r.width; view.y = drag.vy - dy * view.h / r.height; apply(); if (U.hideTip) U.hideTip(); });
     const end = () => { if (drag && drag.moved) { svg.__dragged = true; setTimeout(() => (svg.__dragged = false), 60); } drag = null; };
-    svg.addEventListener("pointerup", end); svg.addEventListener("pointerleave", end);
+    svg.addEventListener("pointerup", end); svg.addEventListener("pointercancel", end); svg.addEventListener("lostpointercapture", end);
     svg.addEventListener("click", (e) => { if (svg.__dragged) { svg.__dragged = false; e.stopImmediatePropagation(); e.preventDefault(); } }, true);
     if (svg.parentNode) svg.parentNode.querySelectorAll("[data-zoom]").forEach((b) => (b.onclick = (e) => { e.stopPropagation(); if (b.dataset.zoom === "reset") { Object.assign(view, { x: 0, y: 0, w: W, h: H }); apply(); } else zoomAt(0.5, 0.5, b.dataset.zoom === "in" ? 0.6 : 1 / 0.6); }));
+    if (svg.parentNode) svg.parentNode.querySelectorAll("[data-pan]").forEach((b) => (b.onclick = (e) => { e.stopPropagation(); const k = b.dataset.pan; view.x += (k === "l" ? -1 : k === "r" ? 1 : 0) * view.w * 0.25; view.y += (k === "u" ? -1 : k === "d" ? 1 : 0) * view.h * 0.25; apply(); }));
   };
   root.CXUI = U;
 })(typeof window !== "undefined" ? window : globalThis);
