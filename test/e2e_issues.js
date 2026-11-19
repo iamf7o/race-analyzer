@@ -18,7 +18,16 @@ const ok = (c, m) => { console.log((c ? "OK   " : "FAIL ") + m); if (!c) process
   await p.selectOption('[data-i="1"][data-f="category"]', "technique");
   const opts = await p.$$eval('[data-i="1"][data-f="sub"] option', (o) => o.map((x) => x.textContent)); ok(JSON.stringify(opts) === JSON.stringify(["non qualifié", "sable", "escaliers", "gros D+"]), "#5 sous-types : " + opts.join(" / "));
   await p.selectOption('[data-i="1"][data-f="sub"]', "sable"); ok((await p.evaluate(() => window.__CXA__.S.draft.circuit.sectors[1].sub)) === "sable", "#5 sable conservé");
-  await p.selectOption('[data-i="1"][data-f="category"]', "roulant"); ok((await p.$('[data-i="1"][data-f="sub"]')) === null, "#5 pas de sous-type pour un secteur roulant");
+  await p.selectOption('[data-i="1"][data-f="category"]', "roulant");
+  const ropts = await p.$$eval('[data-i="1"][data-f="sub"] option', (o) => o.map((x) => x.textContent)); ok(JSON.stringify(ropts) === JSON.stringify(["non qualifié", "pavés"]), "#10 sous-catégorie pavés pour roulant : " + ropts);
+  await p.selectOption('[data-i="1"][data-f="sub"]', "pavés"); ok((await p.evaluate(() => window.__CXA__.S.draft.circuit.sectors[1].sub)) === "pavés", "#10 pavés conservé");
+  // #13 surnom limité à 50 caractères
+  ok((await p.$eval('[data-i="1"][data-f="label"]', (e) => e.maxLength)) === 50, "#13 surnom limité à 50 caractères");
+  // #11 : un <select> natif n'envoie pas de pointerup : la carte doit quand même changer de couleur
+  await p.dispatchEvent('[data-i="2"][data-f="category"]', "pointerdown"); await p.selectOption('[data-i="2"][data-f="category"]', "roulant"); await p.waitForTimeout(150);
+  const c11 = await p.$eval('#cmap polyline[data-sid="3"]', (e) => e.dataset.col); ok(c11 === "#4c9be8", "#11 couleur mise à jour sans second clic (" + c11 + ")");
+  await p.dispatchEvent('[data-i="2"][data-f="category"]', "pointerdown"); await p.selectOption('[data-i="2"][data-f="category"]', "technique"); await p.waitForTimeout(150);
+  await p.selectOption('[data-i="1"][data-f="category"]', "technique");
   await p.selectOption('[data-i="1"][data-f="category"]', "technique");
   // #4 survol : le secteur entier passe en vert
   await p.hover('tr[data-sr="2"] td:first-child'); const col = await p.$eval('#cmap polyline[data-sid="2"]', (e) => e.getAttribute("stroke")); ok(col === "#2f9e44", "#4 secteur 2 en vert au survol (" + col + ")");
@@ -31,6 +40,10 @@ const ok = (c, m) => { console.log((c ? "OK   " : "FAIL ") + m); if (!c) process
   const box = await (await p.$("#cmap")).boundingBox(); await p.mouse.move(box.x + box.width / 2, box.y + box.height / 2); await p.mouse.wheel(0, -300); await p.waitForTimeout(100);
   const w2 = await p.$eval("#cmap", (s) => s.viewBox.baseVal.width); ok(w2 < w1, "#1 zoom molette (" + Math.round(w2) + ")");
   const x0 = await p.$eval("#cmap", (s) => s.viewBox.baseVal.x); await p.mouse.down(); await p.mouse.move(box.x + box.width / 2 + 60, box.y + box.height / 2 + 30, { steps: 4 }); await p.mouse.up(); const x1 = await p.$eval("#cmap", (s) => s.viewBox.baseVal.x); ok(x1 !== x0, "#1 déplacement de la carte");
+  // #1 (suite) : au zoom minimal on peut quand même déplacer la carte (marge de 30 %)
+  await p.click('.zoomctl [data-zoom="reset"]'); const bb = await (await p.$("#cmap")).boundingBox(); const xa = await p.$eval("#cmap", (s) => s.viewBox.baseVal.x);
+  await p.mouse.move(bb.x + bb.width / 2, bb.y + bb.height / 2); await p.mouse.down(); await p.mouse.move(bb.x + bb.width / 2 + 120, bb.y + bb.height / 2, { steps: 5 }); await p.mouse.up();
+  const xb = await p.$eval("#cmap", (s) => s.viewBox.baseVal.x); ok(xb < xa - 10 && xb >= -0.3 * 640 - 0.1, "#1 déplacement au zoom minimal (" + xa + " → " + xb.toFixed(1) + ")");
   await p.click('.zoomctl [data-zoom="reset"]'); ok((await p.$eval("#cmap", (s) => s.viewBox.baseVal.width)) === w0, "#1 retour à la vue d'ensemble");
   await p.screenshot({ path: path.join(OUT, "issues_circuit.png"), fullPage: true });
   ok(errs.length === 0, "aucune erreur console " + JSON.stringify(errs.slice(0, 3)));

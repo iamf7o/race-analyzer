@@ -63,15 +63,15 @@
     d.mode = "saved"; d.base = JSON.parse(JSON.stringify(c)); d.start = c.start || null; d.startText = c.start && c.start.time_utc ? U.hms(Date.parse(c.start.time_utc) / 1000, d.tz) : ""; d.name = c.name; d.version = c.version; d.fileName = (c.line && c.line.source_file) || ""; d.sectors = c.sectors.map((s) => ({ s: s.start_m, category: s.category, sub: s.sub, label: s.label })); refreshSectors(); render();
   }
   const meta = () => (S.draft.base && S.draft.base._meta) || null;
-  const SUBS = [["", "non qualifié"], ["sable", "sable"], ["escaliers", "escaliers"], ["gros D+", "gros D+"]];
-  const subOptions = (cur) => { const o = SUBS.slice(); if (cur && !o.some(([v]) => v === cur)) o.push([cur, cur]); return o.map(([v, l]) => `<option value="${esc(v)}" ${v === (cur || "") ? "selected" : ""}>${esc(l)}</option>`).join(""); };
+  const SUBS = { technique: [["", "non qualifié"], ["sable", "sable"], ["escaliers", "escaliers"], ["gros D+", "gros D+"]], roulant: [["", "non qualifié"], ["pavés", "pavés"]] };
+  const subOptions = (cur, cat) => { const o = (SUBS[cat] || SUBS.technique).slice(); if (cur && !o.some(([v]) => v === cur)) o.push([cur, cur]); return o.map(([v, l]) => `<option value="${esc(v)}" ${v === (cur || "") ? "selected" : ""}>${esc(l)}</option>`).join(""); };
   function setSectorField(i, f, v) {
     const d = S.draft, sec = d.sectors[i]; d.error = "";
     if (f === "s") { sec.s = Math.max(0, Math.round(+v || 0)); }
     else if (f === "time") { const m = meta(), hms = parseHMS(v); if (!m || hms === null) { d.error = "Horodatage illisible (hh:mm:ss, heure locale)."; return; }
       const localStart = m.t0 + d.tz * 60, day = Math.floor(localStart / 86400) * 86400; let ep = day + hms - d.tz * 60; if (ep < m.t0 + m.refStartT - 1) ep += 86400; const t = ep - m.t0;
       if (t < m.refStartT - 1 || t > m.refEndT + 1) { d.error = "Cet horodatage n'est pas dans le tour de référence (" + U.hms(m.refStartT + m.t0, d.tz) + " → " + U.hms(m.refEndT + m.t0, d.tz) + ")."; return; } sec.s = Math.round(m.sAtTime(t)); }
-    else { sec[f] = v; if (f === "category" && v !== "technique") sec.sub = ""; }
+    else { sec[f] = v; if (f === "category") sec.sub = ""; }
     refreshSectors();
   }
 
@@ -83,7 +83,7 @@
     const MINX = Math.min(...px), MAXX = Math.max(...px), MINY = Math.min(...py), MAXY = Math.max(...py), W = 640, H = 560, pad = 24, k = Math.min((W - 2 * pad) / (MAXX - MINX || 1), (H - 2 * pad) / (MAXY - MINY || 1));
     const X = (x) => pad + (x - MINX) * k, Y = (y) => pad + (MAXY - y) * k; mapT = { k, pad, MINX, MAXY, W, H };
     let g = "";
-    if (S.bg) { const a = proj.inv(MINX, MINY), b = proj.inv(MAXX, MAXY); g += `<clipPath id="cclip"><rect width="${W}" height="${H}"/></clipPath><g clip-path="url(#cclip)">${U.tilesSVG((lat, lon) => { const p = proj.fwd(lat, lon); return [X(p[0]), Y(p[1])]; }, { minLat: a[0] - 0.0004, maxLat: b[0] + 0.0004, minLon: a[1] - 0.0006, maxLon: b[1] + 0.0006 })}</g>`; }
+    if (S.bg) { const mg = U.PAN_MARGIN * W / k, a = proj.inv(MINX - mg, MINY - mg), b = proj.inv(MAXX + mg, MAXY + mg); g += `<clipPath id="cclip"><rect x="${-U.PAN_MARGIN * W}" y="${-U.PAN_MARGIN * W}" width="${W * (1 + 2 * U.PAN_MARGIN)}" height="${H + 2 * U.PAN_MARGIN * W}"/></clipPath><g clip-path="url(#cclip)">${U.tilesSVG((lat, lon) => { const p = proj.fwd(lat, lon); return [X(p[0]), Y(p[1])]; }, { minLat: a[0] - 0.0004, maxLat: b[0] + 0.0004, minLon: a[1] - 0.0006, maxLon: b[1] + 0.0006 })}</g>`; }
     if (tr) { let pts = ""; for (let i = 0; i < tr.n; i += 2) pts += X(tr.x[i]).toFixed(1) + "," + Y(tr.y[i]).toFixed(1) + " "; g += `<polyline points="${pts}" fill="none" stroke="#868e96" stroke-width="1.5" opacity=".6" ${d.clickMode === "line" ? 'style="cursor:crosshair"' : ""}/>`; }
     if (c) {
       c.sectors.forEach((s) => { let pts = ""; for (let i = s.start_m; i <= Math.min(s.end_m, ref.length - 1); i += 2) pts += X(ref[i][0]).toFixed(1) + "," + Y(ref[i][1]).toFixed(1) + " "; g += `<polyline points="${pts}" fill="none" stroke="${U.CAT[U.catOf(s)]}" data-col="${U.CAT[U.catOf(s)]}" data-sid="${s.id}" stroke-width="6" stroke-linecap="butt" data-tip="${esc("S" + s.id + " · " + (s.label || s.sub || s.category) + " · " + s.length_m + " m")}"/>`; });
@@ -139,11 +139,11 @@
       const lat = m ? `${U.hms(m.refStartT + m.t0, d.tz)} → ${U.hms(m.refEndT + m.t0, d.tz)}` : "";
       h += `<div class="grid" style="grid-template-columns:minmax(0,2.3fr) minmax(280px,1fr);margin-top:12px;align-items:start"><div class="card"><h2>3 · Secteurs <span class="note">· ${c.length_m} m · ${c.sectors.length} secteur(s)</span></h2>
         <p class="hint">Le premier secteur commence à la ligne. Ajoutez des limites par position, par horodatage${m ? ` (dans le tour de référence : ${lat})` : ""} ou en cliquant sur la carte.</p>
-        <div class="scroll"><table class="edit"><thead><tr><th>N°</th><th>Début (m)</th><th>Heure locale</th><th>Catégorie</th><th>Sous-cat.</th><th>Libellé</th><th>Long.</th><th></th></tr></thead><tbody>
+        <div class="scroll"><table class="edit"><thead><tr><th>N°</th><th>Début (m)</th><th>Heure locale</th><th>Catégorie</th><th>Sous-cat.</th><th>Surnom</th><th>Long.</th><th></th></tr></thead><tbody>
         ${c.sectors.map((s, i) => `<tr data-sr="${s.id}"><td>${s.id}</td><td>${i === 0 ? "0 (ligne)" : `<input type="number" data-i="${i}" data-f="s" value="${s.start_m}" min="1" max="${c.length_m - 5}" style="width:72px">`}</td><td>${i === 0 ? (m ? U.hms(m.refStartT + m.t0, d.tz) : "") : `<input type="text" data-i="${i}" data-f="time" value="${m ? U.hms(m.timeAtS(s.start_m) + m.t0, d.tz) : ""}" size="9" ${m ? "" : "disabled"}>`}</td>
-          <td><select data-i="${i}" data-f="category"><option ${s.category === "roulant" ? "selected" : ""}>roulant</option><option ${s.category === "technique" ? "selected" : ""}>technique</option></select></td><td>${s.category === "technique" ? `<select data-i="${i}" data-f="sub">${subOptions(s.sub)}</select>` : `<span class="note">–</span>`}</td><td><input type="text" data-i="${i}" data-f="label" value="${esc(s.label)}" size="9"></td><td>${s.length_m} m</td><td>${i ? `<button class="btn" data-act="del-sector" data-i="${i}" title="Supprimer la limite">✕</button>` : ""}</td></tr>`).join("")}</tbody></table></div>
+          <td><select data-i="${i}" data-f="category"><option ${s.category === "roulant" ? "selected" : ""}>roulant</option><option ${s.category === "technique" ? "selected" : ""}>technique</option></select></td><td><select data-i="${i}" data-f="sub">${subOptions(s.sub, s.category)}</select></td><td><input type="text" data-i="${i}" data-f="label" value="${esc(s.label)}" maxlength="50" size="22" placeholder="ex. épingle du bois"></td><td>${s.length_m} m</td><td>${i ? `<button class="btn" data-act="del-sector" data-i="${i}" title="Supprimer la limite">✕</button>` : ""}</td></tr>`).join("")}</tbody></table></div>
         <div class="ctl" style="margin-top:8px"><button class="btn" data-act="add-sector">+ Limite</button><button class="btn" data-act="pick-sector">+ Limite (clic carte)</button>${tr ? `<button class="btn" data-act="suggest" title="Règles déterministes : lent ou sinueux = technique">Suggérer des secteurs</button>` : ""}<button class="btn" data-act="reset-sectors">Un seul secteur</button></div>
-        <p class="note">La sous-catégorie « sable » est comptée à part dans les totaux.</p></div>
+        <p class="note">Les sous-catégories (sable, escaliers, pavés…) restent comprises dans les totaux roulant / technique ; elles sont détaillées en « dont … ».</p></div>
         <div class="card"><h2>4 · Enregistrer</h2><div class="ctl"><span>Nom</span><input type="text" id="cName" value="${esc(d.name)}" size="20"><span>Version</span><input type="text" id="cVer" value="${esc(d.version)}" size="5"></div>
         <div class="ctl" style="margin-top:8px"><button class="btn primary" data-act="save-circuit">Enregistrer dans ce navigateur</button><button class="btn" data-act="dl-circuit">Télécharger circuit.json</button><button class="btn" data-act="go-race">Étape suivante : Course →</button></div>
         <p class="note" title="Empreinte du circuit : ${esc(c.hash)}">${d.msg ? `<b>${esc(d.msg)}</b> ` : ""}Les résultats indiquent la version du circuit utilisée (v${esc(d.version)}).</p></div></div>`;
@@ -196,9 +196,10 @@
   let pressing = false, pending = false;
   document.addEventListener("pointerdown", () => (pressing = true), true);
   document.addEventListener("pointerup", () => { pressing = false; if (pending) setTimeout(() => pending && render(), 0); }, true);
+  document.addEventListener("change", (e) => { if (e.target && e.target.tagName === "SELECT") pressing = false; }, true);   // la liste déroulante native avale le pointerup : sans ça le rendu restait en attente
   const softRender = () => { if (pressing) pending = true; else render(); };   // évite de remplacer le bouton cliqué avant la fin du clic
   function render() {
-    pending = false; const y = scrollY, tabs = [["circuit", "1 · Circuit"], ["race", "2 · Course"], ["results", "3 · Résultats"]];
+    pending = false; hlId = null; const y = scrollY, tabs = [["circuit", "1 · Circuit"], ["race", "2 · Course"], ["results", "3 · Résultats"]];
     $("#tabs").innerHTML = tabs.map(([k, l]) => `<button class="tab ${S.tab === k ? "on" : ""}" data-act="tab" data-tab="${k}">${l}</button>`).join("");
     const v = $("#view"); let out;
     try { out = S.tab === "circuit" ? viewCircuit() : S.tab === "race" ? viewRace() : viewResults(); } catch (err) { console.error(err); out = fatalHTML(err); }

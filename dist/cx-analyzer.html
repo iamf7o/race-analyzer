@@ -521,7 +521,7 @@ table.edit input[type=text],table.edit input[type=number],table.edit select{padd
   U.tilesSVG = function (toSVG, bbox) {
     const tx = (lon, z) => (lon + 180) / 360 * Math.pow(2, z), ty = (lat, z) => (1 - Math.log(Math.tan(lat * Math.PI / 180) + 1 / Math.cos(lat * Math.PI / 180)) / Math.PI) / 2 * Math.pow(2, z);
     const lonOf = (x, z) => x / Math.pow(2, z) * 360 - 180, latOf = (y, z) => Math.atan(Math.sinh(Math.PI * (1 - 2 * y / Math.pow(2, z)))) * 180 / Math.PI;
-    let z = U.base === "sat" ? 19 : 18; for (; z > 12; z--) { const nx = Math.floor(tx(bbox.maxLon, z)) - Math.floor(tx(bbox.minLon, z)) + 1, ny = Math.floor(ty(bbox.minLat, z)) - Math.floor(ty(bbox.maxLat, z)) + 1; if (nx * ny <= 30) break; }
+    let z = U.base === "sat" ? 19 : 18; for (; z > 12; z--) { const nx = Math.floor(tx(bbox.maxLon, z)) - Math.floor(tx(bbox.minLon, z)) + 1, ny = Math.floor(ty(bbox.minLat, z)) - Math.floor(ty(bbox.maxLat, z)) + 1; if (nx * ny <= 48) break; }
     let out = ""; const x0 = Math.floor(tx(bbox.minLon, z)), x1 = Math.floor(tx(bbox.maxLon, z)), y0 = Math.floor(ty(bbox.maxLat, z)), y1 = Math.floor(ty(bbox.minLat, z));
     for (let x = x0; x <= x1; x++) for (let y = y0; y <= y1; y++) {
       const nw = toSVG(latOf(y, z), lonOf(x, z)), se = toSVG(latOf(y + 1, z), lonOf(x + 1, z));
@@ -530,11 +530,13 @@ table.edit input[type=text],table.edit input[type=number],table.edit select{padd
     return out;
   };
   // zoom (molette, boutons) et déplacement (glisser) d'une carte SVG ; `view` conserve le cadrage entre deux rendus
+  U.PAN_MARGIN = 0.3;
   U.zoomCtl = '<div class="zoomctl"><button type="button" data-zoom="in" title="Zoom avant">+</button><button type="button" data-zoom="out" title="Zoom arrière">−</button><button type="button" data-zoom="reset" title="Vue d\'ensemble">⤢</button><span class="panpad"><button type="button" data-pan="u" title="Haut">▲</button><button type="button" data-pan="l" title="Gauche">◀</button><button type="button" data-pan="r" title="Droite">▶</button><button type="button" data-pan="d" title="Bas">▼</button></span></div>';
   U.attachZoom = function (svg, view) {
     if (!svg || !svg.viewBox || !svg.viewBox.baseVal) return;
     const vb = svg.viewBox.baseVal, W = vb.width, H = vb.height; if (!view.w) Object.assign(view, { x: 0, y: 0, w: W, h: H });
-    const clamp = () => { view.x = Math.min(Math.max(0, view.x), W - view.w); view.y = Math.min(Math.max(0, view.y), H - view.h); };
+    const M = U.PAN_MARGIN * W;   // on peut sortir du cadre de 30 % de la largeur de la trace, même au zoom minimal
+    const clamp = () => { view.x = Math.min(Math.max(-M, view.x), W - view.w + M); view.y = Math.min(Math.max(-M, view.y), H - view.h + M); };
     const apply = () => { clamp(); svg.setAttribute("viewBox", view.x + " " + view.y + " " + view.w + " " + view.h); };
     const zoomAt = (fx, fy, f) => { const nw = Math.min(W, Math.max(W / 16, view.w * f)), nh = nw * H / W; view.x += (view.w - nw) * fx; view.y += (view.h - nh) * fy; view.w = nw; view.h = nh; apply(); };
     apply();
@@ -606,7 +608,7 @@ table.edit input[type=text],table.edit input[type=number],table.edit select{padd
         const kx = (XY[i1][0] - XY[0][0]) / (LL[i1][1] - LL[0][1]), ky = (XY[i2][1] - XY[0][1]) / (LL[i2][0] - LL[0][0]);
         const toSVG = (lat, lon) => [X(XY[0][0] + (lon - LL[0][1]) * kx), Y(XY[0][1] + (lat - LL[0][0]) * ky)];
         const lats = LL.map((p) => p[0]), lons = LL.map((p) => p[1]);
-        g += `<clipPath id="mclip"><rect width="${W}" height="${H}"/></clipPath><g clip-path="url(#mclip)">${U.tilesSVG(toSVG, { minLat: Math.min(...lats) - 0.0005, maxLat: Math.max(...lats) + 0.0005, minLon: Math.min(...lons) - 0.0008, maxLon: Math.max(...lons) + 0.0008 })}</g>`;
+        const ex = (Math.max(...lons) - Math.min(...lons)) * U.PAN_MARGIN * 1.2, ey = (Math.max(...lats) - Math.min(...lats)) * U.PAN_MARGIN * 1.2; g += `<clipPath id="mclip"><rect x="${-U.PAN_MARGIN * W}" y="${-U.PAN_MARGIN * W}" width="${W * (1 + 2 * U.PAN_MARGIN)}" height="${H + 2 * U.PAN_MARGIN * W}"/></clipPath><g clip-path="url(#mclip)">${U.tilesSVG(toSVG, { minLat: Math.min(...lats) - 0.0005 - ey, maxLat: Math.max(...lats) + 0.0005 + ey, minLon: Math.min(...lons) - 0.0008 - ex, maxLon: Math.max(...lons) + 0.0008 + ex })}</g>`;
       }
       for (let i = 0; i < XY.length - 1; i++) {
         const sid = RSEC[i], s = S[sid], bin = Math.min(NB - 1, Math.floor(RS[i] / 10)); let col = CAT[catOf(s)];
@@ -641,7 +643,7 @@ table.edit input[type=text],table.edit input[type=number],table.edit select{padd
       const V = vis(); if (!V.length) return `<div class="card">Sélectionnez au moins un coureur.</div>`;
       const stats = V.map((r) => { const Ls = validLaps(r), d = Ls.map((n) => lapDur(r, n)), all = LAPS[r].map((l) => l.duration_s); return { r, n: d.length, best: Math.min(...d), mean: mean(d), med: median(d), sd: std(d), cv: std(d) / mean(d) * 100, drift: d.length >= 6 ? mean(d.slice(-3)) - mean(d.slice(0, 3)) : NaN, nAll: all.length, bestLap: Ls[d.indexOf(Math.min(...d))], finish: LAPS[r][LAPS[r].length - 1].abs_end }; });
       const bestBy = (k) => stats.reduce((b, s) => (isFinite(s[k]) && (b === null || s[k] < b[k]) ? s : b), null), reg = bestBy("cv") || bestBy("best"), bl = bestBy("best");
-      const catTot = (r, cat) => ORDER.filter((sid) => catOf(S[sid]) === cat).reduce((a, sid) => a + secStat(r, sid, "mean"), 0);
+      const catTot = (r, cat) => ORDER.filter((sid) => S[sid].category === cat).reduce((a, sid) => a + secStat(r, sid, "mean"), 0);
       const bestCat = (cat) => V.map((r) => ({ r, v: catTot(r, cat) })).filter((x) => isFinite(x.v) && x.v > 0).sort((a, b) => a.v - b.v)[0];
       const bt = bestCat("technique"), br = bestCat("roulant");
       const kpi = (l, v, d, id) => `<div class="card kpi"><div class="l">${l}</div><div class="v" style="color:${COL[id]}">${v}</div><div class="d">${d}</div></div>`;
@@ -676,11 +678,12 @@ table.edit input[type=text],table.edit input[type=number],table.edit select{padd
       const bestSec = {}; ORDER.forEach((sid) => (bestSec[sid] = Math.min(...V.map((r) => val[r][sid]).filter(isFinite))));
       const rows = ORDER.map((sid) => { const s = S[sid], best = bestSec[sid], who = bestId(Object.fromEntries(V.map((r) => [r, val[r][sid]])));
         return `<tr><td><span class="dot" style="background:${CAT[catOf(s)]}"></span>${esc(secName(s))}</td>${V.map((r) => { const v = val[r][sid]; return `<td class="cell" data-act="go" data-go='${esc(JSON.stringify({ rider: r, sector: sid, lap: "avg" }))}' style="${m === "std" ? "" : heatBg(v, best, .12)}">${m === "std" ? (isFinite(v) ? v.toFixed(2) + " s" : "–") : fmt(v)}${m !== "std" && isFinite(v) ? (v - best > 0.005 ? `<span class="sub2">${fs1(v - best)}</span>` : `<span class="sub2">meilleur</span>`) : ""}</td>`; }).join("")}<td>${m === "std" || !who ? "" : esc(R[who].name)}</td></tr>`; }).join("");
-      const cats = [["roulant", "Total roulant"], ["technique", "Total technique (hors sable)"], ["sable", "Sable"]].filter(([c]) => ORDER.some((sid) => catOf(S[sid]) === c));
-      const tot = (r, c) => ORDER.filter((sid) => catOf(S[sid]) === c).reduce((a, sid) => a + val[r][sid], 0);
-      const catRows = m === "std" ? "" : cats.map(([c, l]) => { const bt = Math.min(...V.map((r) => tot(r, c))); return `<tr style="font-weight:600"><td><span class="dot" style="background:${CAT[c]}"></span>${l}</td>${V.map((r) => `<td style="${heatBg(tot(r, c), bt, .06)}">${fmt(tot(r, c))}${tot(r, c) - bt > .005 ? `<span class="sub2">${fs1(tot(r, c) - bt)}</span>` : '<span class="sub2">meilleur</span>'}</td>`).join("")}<td>${esc(R[bestId(Object.fromEntries(V.map((r) => [r, tot(r, c)])))].name)}</td></tr>`; }).join("");
+      const subsOf = (cat) => [...new Set(ORDER.filter((sid) => S[sid].category === cat && S[sid].sub).map((sid) => S[sid].sub))];
+      const cats = []; [["roulant", "Total roulant"], ["technique", "Total technique"]].forEach(([c, l]) => { if (!ORDER.some((sid) => S[sid].category === c)) return; cats.push([c, l, null]); subsOf(c).forEach((sb) => cats.push([c, "dont " + sb, sb])); });
+      const tot = (r, c, sb) => ORDER.filter((sid) => S[sid].category === c && (sb == null || S[sid].sub === sb)).reduce((a, sid) => a + val[r][sid], 0);
+      const catRows = m === "std" ? "" : cats.map(([c, l, sb]) => { const T = (r) => tot(r, c, sb), bt = Math.min(...V.map(T)); return `<tr style="${sb ? "font-style:italic;opacity:.85" : "font-weight:600"}"><td>${sb ? "&nbsp;&nbsp;&nbsp;" : ""}<span class="dot" style="background:${CAT[sb === "sable" ? "sable" : c]}"></span>${esc(l)}</td>${V.map((r) => `<td style="${heatBg(T(r), bt, .06)}">${fmt(T(r))}${T(r) - bt > .005 ? `<span class="sub2">${fs1(T(r) - bt)}</span>` : '<span class="sub2">meilleur</span>'}</td>`).join("")}<td>${esc(R[bestId(Object.fromEntries(V.map((r) => [r, T(r)])))].name)}</td></tr>`; }).join("");
       const totalRow = m === "std" ? "" : `<tr style="font-weight:700"><td>Tour complet (somme)</td>${V.map((r) => `<td>${fmt(ORDER.reduce((a, sid) => a + val[r][sid], 0))}</td>`).join("")}<td></td></tr>`;
-      const groupsB = ORDER.map((sid) => { const s = S[sid], b = Math.min(...V.map((r) => secStat(r, sid, "mean")).filter(isFinite)); return { label: "S" + sid, sub: s.length_m + " m", go: (bar) => ({ sector: sid, rider: bar.rider, lap: "avg" }), bars: V.map((r) => { const v = secStat(r, sid, "mean") - b; return { v, color: COL[r], rider: r, tip: `<b>${secName(s)}</b><br>${R[r].name} : ${fmt(secStat(r, sid, "mean"))} (${v < 0.005 ? "meilleur" : fs1(v)})` }; }) }; });
+      const groupsB = ORDER.map((sid) => { const s = S[sid], b = Math.min(...V.map((r) => secStat(r, sid, "mean")).filter(isFinite)); return { label: "S" + sid, sub: s.label ? (s.label.length > 16 ? s.label.slice(0, 15) + "…" : s.label) : s.length_m + " m", go: (bar) => ({ sector: sid, rider: bar.rider, lap: "avg" }), bars: V.map((r) => { const v = secStat(r, sid, "mean") - b; return { v, color: COL[r], rider: r, tip: `<b>${secName(s)}</b><br>${R[r].name} : ${fmt(secStat(r, sid, "mean"))} (${v < 0.005 ? "meilleur" : fs1(v)})` }; }) }; });
       const powCard = !D.has_power ? "" : `<div class="card" style="margin-top:12px"><h2>Puissance par secteur <span class="note">· W moyens (pic) · ${st.skip1 ? "tours 2+" : "tous tours"}</span></h2><div class="scroll"><table><thead><tr><th>Secteur</th>${V.map((r) => `<th style="color:${COL[r]}">${esc(R[r].name)}</th>`).join("")}</tr></thead><tbody>${ORDER.map((sid) => `<tr><td><span class="dot" style="background:${CAT[catOf(S[sid])]}"></span>${esc(secName(S[sid]))}</td>${V.map((r) => { const q = powRows(r, sid); return q.length ? `<td>${Math.round(mean(q.map((x) => x.power_avg_w)))} <span class="note">(${Math.max(...q.map((x) => x.power_peak_w))})</span></td>` : "<td class=\"note\">–</td>"; }).join("")}</tr>`).join("")}</tbody></table></div><div class="hint">Moyenne des puissances moyennes de chaque tour retenu, pic = meilleur échantillon enregistré (souvent 1 s). Un coureur sans capteur de puissance affiche –.</div></div>`;
       return `<div class="card"><div class="ctl"><span>Indicateur :</span><div class="seg" role="group">${mk.map(([k, l]) => `<button class="${m === k ? "on" : ""}" data-act="metric" data-metric="${k}">${l}</button>`).join("")}</div><span class="note">${st.skip1 ? "tours 2+" : "tous tours"} · cliquez une cellule pour le deep dive</span></div>
         <div class="scroll" style="margin-top:8px"><table><thead><tr><th>Secteur</th>${V.map((r) => `<th style="color:${COL[r]}">${esc(R[r].name)}</th>`).join("")}<th>Meilleur</th></tr></thead><tbody>${rows}${catRows}${totalRow}</tbody></table></div></div>
@@ -809,15 +812,15 @@ table.edit input[type=text],table.edit input[type=number],table.edit select{padd
     d.mode = "saved"; d.base = JSON.parse(JSON.stringify(c)); d.start = c.start || null; d.startText = c.start && c.start.time_utc ? U.hms(Date.parse(c.start.time_utc) / 1000, d.tz) : ""; d.name = c.name; d.version = c.version; d.fileName = (c.line && c.line.source_file) || ""; d.sectors = c.sectors.map((s) => ({ s: s.start_m, category: s.category, sub: s.sub, label: s.label })); refreshSectors(); render();
   }
   const meta = () => (S.draft.base && S.draft.base._meta) || null;
-  const SUBS = [["", "non qualifié"], ["sable", "sable"], ["escaliers", "escaliers"], ["gros D+", "gros D+"]];
-  const subOptions = (cur) => { const o = SUBS.slice(); if (cur && !o.some(([v]) => v === cur)) o.push([cur, cur]); return o.map(([v, l]) => `<option value="${esc(v)}" ${v === (cur || "") ? "selected" : ""}>${esc(l)}</option>`).join(""); };
+  const SUBS = { technique: [["", "non qualifié"], ["sable", "sable"], ["escaliers", "escaliers"], ["gros D+", "gros D+"]], roulant: [["", "non qualifié"], ["pavés", "pavés"]] };
+  const subOptions = (cur, cat) => { const o = (SUBS[cat] || SUBS.technique).slice(); if (cur && !o.some(([v]) => v === cur)) o.push([cur, cur]); return o.map(([v, l]) => `<option value="${esc(v)}" ${v === (cur || "") ? "selected" : ""}>${esc(l)}</option>`).join(""); };
   function setSectorField(i, f, v) {
     const d = S.draft, sec = d.sectors[i]; d.error = "";
     if (f === "s") { sec.s = Math.max(0, Math.round(+v || 0)); }
     else if (f === "time") { const m = meta(), hms = parseHMS(v); if (!m || hms === null) { d.error = "Horodatage illisible (hh:mm:ss, heure locale)."; return; }
       const localStart = m.t0 + d.tz * 60, day = Math.floor(localStart / 86400) * 86400; let ep = day + hms - d.tz * 60; if (ep < m.t0 + m.refStartT - 1) ep += 86400; const t = ep - m.t0;
       if (t < m.refStartT - 1 || t > m.refEndT + 1) { d.error = "Cet horodatage n'est pas dans le tour de référence (" + U.hms(m.refStartT + m.t0, d.tz) + " → " + U.hms(m.refEndT + m.t0, d.tz) + ")."; return; } sec.s = Math.round(m.sAtTime(t)); }
-    else { sec[f] = v; if (f === "category" && v !== "technique") sec.sub = ""; }
+    else { sec[f] = v; if (f === "category") sec.sub = ""; }
     refreshSectors();
   }
 
@@ -829,7 +832,7 @@ table.edit input[type=text],table.edit input[type=number],table.edit select{padd
     const MINX = Math.min(...px), MAXX = Math.max(...px), MINY = Math.min(...py), MAXY = Math.max(...py), W = 640, H = 560, pad = 24, k = Math.min((W - 2 * pad) / (MAXX - MINX || 1), (H - 2 * pad) / (MAXY - MINY || 1));
     const X = (x) => pad + (x - MINX) * k, Y = (y) => pad + (MAXY - y) * k; mapT = { k, pad, MINX, MAXY, W, H };
     let g = "";
-    if (S.bg) { const a = proj.inv(MINX, MINY), b = proj.inv(MAXX, MAXY); g += `<clipPath id="cclip"><rect width="${W}" height="${H}"/></clipPath><g clip-path="url(#cclip)">${U.tilesSVG((lat, lon) => { const p = proj.fwd(lat, lon); return [X(p[0]), Y(p[1])]; }, { minLat: a[0] - 0.0004, maxLat: b[0] + 0.0004, minLon: a[1] - 0.0006, maxLon: b[1] + 0.0006 })}</g>`; }
+    if (S.bg) { const mg = U.PAN_MARGIN * W / k, a = proj.inv(MINX - mg, MINY - mg), b = proj.inv(MAXX + mg, MAXY + mg); g += `<clipPath id="cclip"><rect x="${-U.PAN_MARGIN * W}" y="${-U.PAN_MARGIN * W}" width="${W * (1 + 2 * U.PAN_MARGIN)}" height="${H + 2 * U.PAN_MARGIN * W}"/></clipPath><g clip-path="url(#cclip)">${U.tilesSVG((lat, lon) => { const p = proj.fwd(lat, lon); return [X(p[0]), Y(p[1])]; }, { minLat: a[0] - 0.0004, maxLat: b[0] + 0.0004, minLon: a[1] - 0.0006, maxLon: b[1] + 0.0006 })}</g>`; }
     if (tr) { let pts = ""; for (let i = 0; i < tr.n; i += 2) pts += X(tr.x[i]).toFixed(1) + "," + Y(tr.y[i]).toFixed(1) + " "; g += `<polyline points="${pts}" fill="none" stroke="#868e96" stroke-width="1.5" opacity=".6" ${d.clickMode === "line" ? 'style="cursor:crosshair"' : ""}/>`; }
     if (c) {
       c.sectors.forEach((s) => { let pts = ""; for (let i = s.start_m; i <= Math.min(s.end_m, ref.length - 1); i += 2) pts += X(ref[i][0]).toFixed(1) + "," + Y(ref[i][1]).toFixed(1) + " "; g += `<polyline points="${pts}" fill="none" stroke="${U.CAT[U.catOf(s)]}" data-col="${U.CAT[U.catOf(s)]}" data-sid="${s.id}" stroke-width="6" stroke-linecap="butt" data-tip="${esc("S" + s.id + " · " + (s.label || s.sub || s.category) + " · " + s.length_m + " m")}"/>`; });
@@ -885,11 +888,11 @@ table.edit input[type=text],table.edit input[type=number],table.edit select{padd
       const lat = m ? `${U.hms(m.refStartT + m.t0, d.tz)} → ${U.hms(m.refEndT + m.t0, d.tz)}` : "";
       h += `<div class="grid" style="grid-template-columns:minmax(0,2.3fr) minmax(280px,1fr);margin-top:12px;align-items:start"><div class="card"><h2>3 · Secteurs <span class="note">· ${c.length_m} m · ${c.sectors.length} secteur(s)</span></h2>
         <p class="hint">Le premier secteur commence à la ligne. Ajoutez des limites par position, par horodatage${m ? ` (dans le tour de référence : ${lat})` : ""} ou en cliquant sur la carte.</p>
-        <div class="scroll"><table class="edit"><thead><tr><th>N°</th><th>Début (m)</th><th>Heure locale</th><th>Catégorie</th><th>Sous-cat.</th><th>Libellé</th><th>Long.</th><th></th></tr></thead><tbody>
+        <div class="scroll"><table class="edit"><thead><tr><th>N°</th><th>Début (m)</th><th>Heure locale</th><th>Catégorie</th><th>Sous-cat.</th><th>Surnom</th><th>Long.</th><th></th></tr></thead><tbody>
         ${c.sectors.map((s, i) => `<tr data-sr="${s.id}"><td>${s.id}</td><td>${i === 0 ? "0 (ligne)" : `<input type="number" data-i="${i}" data-f="s" value="${s.start_m}" min="1" max="${c.length_m - 5}" style="width:72px">`}</td><td>${i === 0 ? (m ? U.hms(m.refStartT + m.t0, d.tz) : "") : `<input type="text" data-i="${i}" data-f="time" value="${m ? U.hms(m.timeAtS(s.start_m) + m.t0, d.tz) : ""}" size="9" ${m ? "" : "disabled"}>`}</td>
-          <td><select data-i="${i}" data-f="category"><option ${s.category === "roulant" ? "selected" : ""}>roulant</option><option ${s.category === "technique" ? "selected" : ""}>technique</option></select></td><td>${s.category === "technique" ? `<select data-i="${i}" data-f="sub">${subOptions(s.sub)}</select>` : `<span class="note">–</span>`}</td><td><input type="text" data-i="${i}" data-f="label" value="${esc(s.label)}" size="9"></td><td>${s.length_m} m</td><td>${i ? `<button class="btn" data-act="del-sector" data-i="${i}" title="Supprimer la limite">✕</button>` : ""}</td></tr>`).join("")}</tbody></table></div>
+          <td><select data-i="${i}" data-f="category"><option ${s.category === "roulant" ? "selected" : ""}>roulant</option><option ${s.category === "technique" ? "selected" : ""}>technique</option></select></td><td><select data-i="${i}" data-f="sub">${subOptions(s.sub, s.category)}</select></td><td><input type="text" data-i="${i}" data-f="label" value="${esc(s.label)}" maxlength="50" size="22" placeholder="ex. épingle du bois"></td><td>${s.length_m} m</td><td>${i ? `<button class="btn" data-act="del-sector" data-i="${i}" title="Supprimer la limite">✕</button>` : ""}</td></tr>`).join("")}</tbody></table></div>
         <div class="ctl" style="margin-top:8px"><button class="btn" data-act="add-sector">+ Limite</button><button class="btn" data-act="pick-sector">+ Limite (clic carte)</button>${tr ? `<button class="btn" data-act="suggest" title="Règles déterministes : lent ou sinueux = technique">Suggérer des secteurs</button>` : ""}<button class="btn" data-act="reset-sectors">Un seul secteur</button></div>
-        <p class="note">La sous-catégorie « sable » est comptée à part dans les totaux.</p></div>
+        <p class="note">Les sous-catégories (sable, escaliers, pavés…) restent comprises dans les totaux roulant / technique ; elles sont détaillées en « dont … ».</p></div>
         <div class="card"><h2>4 · Enregistrer</h2><div class="ctl"><span>Nom</span><input type="text" id="cName" value="${esc(d.name)}" size="20"><span>Version</span><input type="text" id="cVer" value="${esc(d.version)}" size="5"></div>
         <div class="ctl" style="margin-top:8px"><button class="btn primary" data-act="save-circuit">Enregistrer dans ce navigateur</button><button class="btn" data-act="dl-circuit">Télécharger circuit.json</button><button class="btn" data-act="go-race">Étape suivante : Course →</button></div>
         <p class="note" title="Empreinte du circuit : ${esc(c.hash)}">${d.msg ? `<b>${esc(d.msg)}</b> ` : ""}Les résultats indiquent la version du circuit utilisée (v${esc(d.version)}).</p></div></div>`;
@@ -942,9 +945,10 @@ table.edit input[type=text],table.edit input[type=number],table.edit select{padd
   let pressing = false, pending = false;
   document.addEventListener("pointerdown", () => (pressing = true), true);
   document.addEventListener("pointerup", () => { pressing = false; if (pending) setTimeout(() => pending && render(), 0); }, true);
+  document.addEventListener("change", (e) => { if (e.target && e.target.tagName === "SELECT") pressing = false; }, true);   // la liste déroulante native avale le pointerup : sans ça le rendu restait en attente
   const softRender = () => { if (pressing) pending = true; else render(); };   // évite de remplacer le bouton cliqué avant la fin du clic
   function render() {
-    pending = false; const y = scrollY, tabs = [["circuit", "1 · Circuit"], ["race", "2 · Course"], ["results", "3 · Résultats"]];
+    pending = false; hlId = null; const y = scrollY, tabs = [["circuit", "1 · Circuit"], ["race", "2 · Course"], ["results", "3 · Résultats"]];
     $("#tabs").innerHTML = tabs.map(([k, l]) => `<button class="tab ${S.tab === k ? "on" : ""}" data-act="tab" data-tab="${k}">${l}</button>`).join("");
     const v = $("#view"); let out;
     try { out = S.tab === "circuit" ? viewCircuit() : S.tab === "race" ? viewRace() : viewResults(); } catch (err) { console.error(err); out = fatalHTML(err); }

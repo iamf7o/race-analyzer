@@ -80,7 +80,7 @@
   U.tilesSVG = function (toSVG, bbox) {
     const tx = (lon, z) => (lon + 180) / 360 * Math.pow(2, z), ty = (lat, z) => (1 - Math.log(Math.tan(lat * Math.PI / 180) + 1 / Math.cos(lat * Math.PI / 180)) / Math.PI) / 2 * Math.pow(2, z);
     const lonOf = (x, z) => x / Math.pow(2, z) * 360 - 180, latOf = (y, z) => Math.atan(Math.sinh(Math.PI * (1 - 2 * y / Math.pow(2, z)))) * 180 / Math.PI;
-    let z = U.base === "sat" ? 19 : 18; for (; z > 12; z--) { const nx = Math.floor(tx(bbox.maxLon, z)) - Math.floor(tx(bbox.minLon, z)) + 1, ny = Math.floor(ty(bbox.minLat, z)) - Math.floor(ty(bbox.maxLat, z)) + 1; if (nx * ny <= 30) break; }
+    let z = U.base === "sat" ? 19 : 18; for (; z > 12; z--) { const nx = Math.floor(tx(bbox.maxLon, z)) - Math.floor(tx(bbox.minLon, z)) + 1, ny = Math.floor(ty(bbox.minLat, z)) - Math.floor(ty(bbox.maxLat, z)) + 1; if (nx * ny <= 48) break; }
     let out = ""; const x0 = Math.floor(tx(bbox.minLon, z)), x1 = Math.floor(tx(bbox.maxLon, z)), y0 = Math.floor(ty(bbox.maxLat, z)), y1 = Math.floor(ty(bbox.minLat, z));
     for (let x = x0; x <= x1; x++) for (let y = y0; y <= y1; y++) {
       const nw = toSVG(latOf(y, z), lonOf(x, z)), se = toSVG(latOf(y + 1, z), lonOf(x + 1, z));
@@ -89,11 +89,13 @@
     return out;
   };
   // zoom (molette, boutons) et déplacement (glisser) d'une carte SVG ; `view` conserve le cadrage entre deux rendus
+  U.PAN_MARGIN = 0.3;
   U.zoomCtl = '<div class="zoomctl"><button type="button" data-zoom="in" title="Zoom avant">+</button><button type="button" data-zoom="out" title="Zoom arrière">−</button><button type="button" data-zoom="reset" title="Vue d\'ensemble">⤢</button><span class="panpad"><button type="button" data-pan="u" title="Haut">▲</button><button type="button" data-pan="l" title="Gauche">◀</button><button type="button" data-pan="r" title="Droite">▶</button><button type="button" data-pan="d" title="Bas">▼</button></span></div>';
   U.attachZoom = function (svg, view) {
     if (!svg || !svg.viewBox || !svg.viewBox.baseVal) return;
     const vb = svg.viewBox.baseVal, W = vb.width, H = vb.height; if (!view.w) Object.assign(view, { x: 0, y: 0, w: W, h: H });
-    const clamp = () => { view.x = Math.min(Math.max(0, view.x), W - view.w); view.y = Math.min(Math.max(0, view.y), H - view.h); };
+    const M = U.PAN_MARGIN * W;   // on peut sortir du cadre de 30 % de la largeur de la trace, même au zoom minimal
+    const clamp = () => { view.x = Math.min(Math.max(-M, view.x), W - view.w + M); view.y = Math.min(Math.max(-M, view.y), H - view.h + M); };
     const apply = () => { clamp(); svg.setAttribute("viewBox", view.x + " " + view.y + " " + view.w + " " + view.h); };
     const zoomAt = (fx, fy, f) => { const nw = Math.min(W, Math.max(W / 16, view.w * f)), nh = nw * H / W; view.x += (view.w - nw) * fx; view.y += (view.h - nh) * fy; view.w = nw; view.h = nh; apply(); };
     apply();
