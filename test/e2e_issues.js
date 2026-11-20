@@ -35,6 +35,12 @@ const ok = (c, m) => { console.log((c ? "OK   " : "FAIL ") + m); if (!c) process
   // #2 première pression sur Enregistrer, juste après avoir tapé le nom : confirmation immédiate
   await p.fill("#cName", "Mitry test"); await p.click('[data-act="save-circuit"]');
   const msg = await p.evaluate(() => window.__CXA__.S.draft.msg); ok(/enregistré/.test(msg || ""), "#2 confirmation dès le premier clic : " + msg);
+  // #16 : modifier puis ré-enregistrer sous le même nom est refusé ; un nouveau nom devient le circuit par défaut de l'étape Course
+  await p.selectOption('[data-i="1"][data-f="category"]', "roulant"); await p.click('[data-act="save-circuit"]');
+  const e16 = await p.evaluate(() => window.__CXA__.S.draft.error || ""); ok(/existe déjà/.test(e16), "#16 écrasement refusé : " + e16.slice(0, 60));
+  const idBefore = await p.evaluate(() => window.__CXA__.S.race.circuitId);
+  await p.fill("#cName", "Mitry test 2"); await p.press("#cName", "Tab"); await p.click('[data-act="save-circuit"]');
+  const idAfter = await p.evaluate(() => window.__CXA__.S.race.circuitId); ok(idAfter !== idBefore && /mitry-test-2/.test(idAfter), "#16 nouveau modèle sélectionné par défaut : " + idAfter);
   // #1 zoom : bouton +, molette, glisser sans clic parasite
   const w0 = await p.$eval("#cmap", (s) => s.viewBox.baseVal.width); await p.click('.zoomctl [data-zoom="in"]'); const w1 = await p.$eval("#cmap", (s) => s.viewBox.baseVal.width); ok(w1 < w0, "#1 zoom + (" + Math.round(w0) + " → " + Math.round(w1) + ")");
   const box = await (await p.$("#cmap")).boundingBox(); await p.mouse.move(box.x + box.width / 2, box.y + box.height / 2); await p.mouse.wheel(0, -300); await p.waitForTimeout(100);

@@ -115,3 +115,26 @@ test("puissance moyenne et pic par secteur ; absente quand le coureur n'a pas de
   assert.ok(Math.abs(sand.power_avg_w - 400) < 15 && sand.power_peak_w === 400, "secteur 2 : " + sand.power_avg_w); assert.ok(road.power_avg_w > 190 && road.power_avg_w <= 400); assert.equal(road.power_peak_w, 400);
   assert.ok(b.every((r) => r.power_avg_w === null && r.power_peak_w === null)); assert.ok(D.laps.filter((l) => l.rider === "a").every((l) => l.power_avg_w > 200));
 });
+
+// départ HORS circuit (#18) : le coureur attend sur une portion d'accès jamais reparcourue, puis rejoint le circuit
+function rideOffStart({ J = 1000, away = 80, stand = 20, laps = 4 }) {
+  const [jx, jy] = xyAt(J), nrm = Math.hypot(jx, jy), px = jx + away * jx / nrm, py = jy + away * jy / nrm, out = []; let t = 0;
+  const push = (x, y) => { const g = proj.inv(x, y); out.push({ t: T0 + t, lat: g[0], lon: g[1], ele: 100 }); t += 1; };
+  for (let q = 0; q < stand; q++) push(px, py);
+  const dist = Math.hypot(px - jx, py - jy); for (let d = 6; d < dist; d += 6) push(px + (jx - px) * d / dist, py + (jy - py) * d / dist);
+  let s = J; const total = J + laps * PERIM; while (s < total) { const [x, y] = xyAt(s); push(x, y); s += 6; }
+  return { pts: out, P: [px, py], dist };
+}
+test("départ hors circuit : le clic sur la trace est conservé, le départ est détecté et le tour de départ compte l'approche", () => {
+  const c = E.stripMeta(makeCircuit()), R = rideOffStart({}), tr = E.prepareTrack(R.pts, proj);
+  const sp = E.startFromClick(c, tr, R.P[0], R.P[1]); assert.equal(sp.off_circuit, true); assert.ok(Math.abs(sp.s_m - 1000) < 25, "jonction " + sp.s_m); assert.ok(Math.abs(sp.approach_m - R.dist) < 25, "approche " + sp.approach_m);
+  const det = E.detectStart(c, tr); assert.ok(det.length >= 1 && det[0].off_circuit === true, "départ arrêté hors circuit détecté");
+  const D = E.computeRace({ circuit: { ...c, start: { ...sp, source: "placé" } }, race: { name: "t", categories: [{ id: "a", label: "A", duration_min: 12 }] }, riders: [{ id: "a", name: "A", category: "a", points: R.pts }] });
+  assert.equal(D.categories[0].start_off !== null, true); assert.equal(D.start_laps.length, 1, "tour de départ présent");
+  assert.ok(Math.abs(D.start_laps[0].covered_m - (R.dist + PERIM - 1000)) < 40, "distance " + D.start_laps[0].covered_m);
+  assert.equal(D.riders[0].status, "analysé"); assert.equal(D.classification[0].rank, 1);
+});
+test("clic de départ : la trace lève l'ambiguïté quand deux passages du circuit sont proches", () => {
+  const c = E.stripMeta(makeCircuit()), R = rideOffStart({ away: 0.1 }), tr = E.prepareTrack(R.pts, proj);
+  const sp = E.startFromClick(c, tr, R.P[0], R.P[1]); assert.ok(!sp.off_circuit); assert.ok(Math.abs(sp.s_m - 1000) < 15, "s " + sp.s_m);
+});

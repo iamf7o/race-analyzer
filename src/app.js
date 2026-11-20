@@ -18,6 +18,16 @@
 
   /* ---------- bibliothèque de circuits ---------- */
   const persisted = () => S.lib.filter((c) => !c._builtin);
+  // un circuit déjà enregistré sous le même nom ET la même version ne peut pas être écrasé par un contenu différent (#16) : il faut changer le nom ou la version
+  const circSig = (c) => JSON.stringify([c.hash, c.name, c.sectors.map((s) => [s.start_m, s.end_m, s.category, s.sub || "", s.label || ""]), c.start ? [c.start.s_m, !!c.start.off_circuit, c.start.x, c.start.y, c.start.time_utc || null] : null]);
+  function commitCircuit(d) {
+    const c = d.circuit; if (!c) return false;
+    const old = S.lib.find((x) => x.id === c.id && x.version === c.version);
+    if (old && !old._builtin && circSig(old) !== circSig(c)) { d.error = "Un circuit « " + old.name + " » v" + old.version + " existe déjà avec un contenu différent. Changez le nom (ou la version) pour enregistrer vos modifications : les analyses faites avec l'ancien modèle restent valables."; return false; }
+    if (old && old._builtin && circSig(old) !== circSig(c)) { d.error = "« " + old.name + " » est un exemple fourni : changez le nom pour enregistrer vos modifications."; return false; }
+    addToLib(c); const id = c.id + "@" + c.version; if (S.race.circuitId !== id) { S.race.circuitId = id; S.results = null; S.resultsEl = null; }   // le nouveau modèle devient le circuit par défaut de l'étape Course
+    d.error = ""; return true;
+  }
   function addToLib(c, builtin) { const clean = E.stripMeta(c); if (builtin) clean._builtin = true; S.lib = S.lib.filter((x) => !(x.id === clean.id && x.version === clean.version)); S.lib.push(clean); if (!builtin) store.save(persisted()); }
 
   /* ---------- circuit : fichier de référence, ligne, secteurs ---------- */
@@ -39,7 +49,7 @@
   function autoStartRaw() {
     const d = S.draft; if (!d.base || !d.track) return;
     const c = E.detectStart(d.base, d.track);
-    if (c.length) { const x = c[0]; d.start = { s_m: x.s_m, time_utc: Math.round(x.t_utc), source: "détecté" }; d.startText = U.hms(x.t_utc, d.tz); d.startNote = c.length > 1 ? c.length + " départs arrêtés trouvés : le premier est retenu." : ""; }
+    if (c.length) { const x = c[0]; d.start = { ...x, time_utc: Math.round(x.t_utc), source: "détecté" }; delete d.start.t_utc; d.startText = U.hms(x.t_utc, d.tz); d.startNote = c.length > 1 ? c.length + " départs arrêtés trouvés : le premier est retenu." : ""; }
     else { d.start = null; d.startText = ""; d.startNote = "Aucun départ arrêté détecté dans ce fichier : le départ sera supposé sur la ligne."; }
   }
   function applyStart() {
@@ -48,7 +58,7 @@
     const hms = parseHMS(d.startText); if (hms === null) { d.error = "Horodatage illisible : utilisez hh:mm:ss (heure locale)."; return; }
     const day = Math.floor((d.track.t0 + d.tz * 60) / 86400) * 86400; let ep = day + hms - d.tz * 60; if (ep < d.track.t0 - 1) ep += 86400;
     const x = E.startAtTime(d.base, d.track, ep); if (!x) { d.error = "Cet horodatage est hors du fichier de référence."; return; }
-    d.start = { s_m: x.s_m, time_utc: Math.round(ep), source: "saisi" }; d.startNote = ""; refreshSectors();
+    d.start = { ...x, time_utc: Math.round(ep), source: "saisi" }; delete d.start.t_utc; d.startNote = ""; refreshSectors();
   }
   function rebuildBase() {
     const d = S.draft;
@@ -90,17 +100,17 @@
       c.sectors.forEach((s) => { const p = ref[Math.min(Math.round((s.start_m + s.end_m) / 2), ref.length - 1)]; g += `<circle data-sid="${s.id}" cx="${X(p[0])}" cy="${Y(p[1])}" r="9" fill="var(--card)" stroke="var(--ink)" stroke-width="1.5"/><text x="${X(p[0])}" y="${Y(p[1]) + 4}" text-anchor="middle" style="fill:var(--ink);font-weight:700;font-size:10px">${s.id}</text>`; });
       const p0 = ref[0], p1 = ref[Math.min(6, ref.length - 1)], ang = Math.atan2(-(p1[1] - p0[1]), p1[0] - p0[0]);
       g += `<g transform="translate(${X(p0[0])},${Y(p0[1])}) rotate(${ang * 180 / Math.PI})"><line x1="0" y1="-15" x2="0" y2="15" stroke="#c2255c" stroke-width="3.5"/><polygon points="16,0 5,-7 5,7" fill="#c2255c"/></g><text x="${X(p0[0]) + 8}" y="${Y(p0[1]) + 30}" style="fill:#c2255c;font-weight:700">arrivée</text>`;
-      if (d.start && isFinite(d.start.s_m) && d.start.s_m < ref.length) { const q = ref[d.start.s_m]; g += `<g data-tip="${esc("Départ à " + d.start.s_m + " m après la ligne (" + (d.start.source || "") + ")")}"><circle cx="${X(q[0])}" cy="${Y(q[1])}" r="8" fill="#2f9e44" stroke="#fff" stroke-width="2"/><path d="M${X(q[0]) - 3},${Y(q[1]) + 4} V${Y(q[1]) - 5} L${X(q[0]) + 5},${Y(q[1]) - 2} L${X(q[0]) - 3},${Y(q[1]) + 1}" fill="#fff"/></g><text x="${X(q[0]) + 12}" y="${Y(q[1]) + 4}" style="fill:#2f9e44;font-weight:700;paint-order:stroke;stroke:#fff;stroke-width:3px">départ${d.start.source === "détecté" ? " (suggéré)" : ""}</text>`; }
+      if (d.start && isFinite(d.start.s_m) && d.start.s_m < ref.length) { const q = d.start.off_circuit && isFinite(d.start.x) ? [d.start.x, d.start.y] : ref[d.start.s_m], jn = ref[d.start.s_m]; if (d.start.off_circuit) g += `<line x1="${X(q[0])}" y1="${Y(q[1])}" x2="${X(jn[0])}" y2="${Y(jn[1])}" stroke="#2f9e44" stroke-width="2" stroke-dasharray="5 4"/>`; g += `<g data-tip="${esc((d.start.off_circuit ? "Départ hors circuit (rejoint le circuit à " + d.start.s_m + " m après la ligne, approche ≈ " + (d.start.approach_m || 0) + " m)" : "Départ à " + d.start.s_m + " m après la ligne") + " (" + (d.start.source || "") + ")")}"><circle cx="${X(q[0])}" cy="${Y(q[1])}" r="8" fill="#2f9e44" stroke="#fff" stroke-width="2"/><path d="M${X(q[0]) - 3},${Y(q[1]) + 4} V${Y(q[1]) - 5} L${X(q[0]) + 5},${Y(q[1]) - 2} L${X(q[0]) - 3},${Y(q[1]) + 1}" fill="#fff"/></g><text x="${X(q[0]) + 12}" y="${Y(q[1]) + 4}" style="fill:#2f9e44;font-weight:700;paint-order:stroke;stroke:#fff;stroke-width:3px">départ${d.start.source === "détecté" ? " (suggéré)" : ""}</text>`; }
     }
     if (S.bg) g += `<text x="${W - 6}" y="${H - 6}" text-anchor="end" style="font-size:10px">${U.baseAttr()}</text>`;
-    const banner = d.clickMode === "line" ? "Cliquez sur la trace grise à l'endroit de la ligne d'arrivée" : d.clickMode === "sector" ? "Cliquez sur le circuit pour ajouter une limite de secteur" : d.clickMode === "start" ? "Cliquez sur le circuit à l'endroit du départ (grille)" : "";
+    const banner = d.clickMode === "line" ? "Cliquez sur la trace grise à l'endroit de la ligne d'arrivée" : d.clickMode === "sector" ? "Cliquez sur le circuit pour ajouter une limite de secteur" : d.clickMode === "start" ? "Cliquez sur la trace à l'endroit du départ (grille), sur le circuit ou en dehors" : "";
     return `${banner ? `<div class="banner">${banner} <button class="btn" data-act="cancel-click">Annuler</button></div>` : ""}<div class="mapwrap">${U.zoomCtl}<svg id="cmap" viewBox="0 0 ${W} ${H}" style="${d.clickMode ? "cursor:crosshair" : ""}">${g}</svg></div><div class="legend">${["roulant", "technique", "sable"].map((x) => `<span><i style="background:${U.CAT[x]}"></i>${x}</span>`).join("")}<label class="chk"><input type="checkbox" data-act="bg" ${S.bg ? "checked" : ""}> fond de carte (internet)</label>${U.baseSelect()}</div>`;
   }
   function mapClick(e) {
     const d = S.draft; if (!d.clickMode || !mapT) return; const svg = $("#cmap"), r = svg.getBoundingClientRect();
     const vb = svg.viewBox.baseVal, sx = vb.x + (e.clientX - r.left) / r.width * vb.width, sy = vb.y + (e.clientY - r.top) / r.height * vb.height, x = (sx - mapT.pad) / mapT.k + mapT.MINX, y = mapT.MAXY - (sy - mapT.pad) / mapT.k;
     if (d.clickMode === "line" && d.track) { const tr = d.track; let b = 0, bd = Infinity; for (let i = 0; i < tr.n; i++) { const q = Math.hypot(tr.x[i] - x, tr.y[i] - y); if (q < bd) { bd = q; b = i; } } d.lineText = U.hms(tr.t0 + tr.t[b], d.tz); d.clickMode = null; applyLine(); }
-    else if (d.clickMode === "start" && (d.circuit || d.base)) { const ref = (d.circuit || d.base).ref.xy; let b = 0, bd = Infinity; for (let i = 0; i < ref.length; i++) { const q = Math.hypot(ref[i][0] - x, ref[i][1] - y); if (q < bd) { bd = q; b = i; } } d.start = { s_m: b, source: "placé" }; d.startText = ""; d.startNote = ""; d.clickMode = null; refreshSectors(); }
+    else if (d.clickMode === "start" && (d.circuit || d.base)) { const sp = E.startFromClick(d.circuit || d.base, d.track, x, y); d.start = { ...sp, source: "placé" }; d.startText = ""; d.startNote = ""; d.clickMode = null; refreshSectors(); }
     else if (d.clickMode === "sector" && d.circuit) { const ref = d.circuit.ref.xy; let b = 0, bd = Infinity; for (let i = 0; i < ref.length; i++) { const q = Math.hypot(ref[i][0] - x, ref[i][1] - y); if (q < bd) { bd = q; b = i; } } d.sectors.push({ s: b, category: "technique", sub: "", label: "" }); d.clickMode = null; refreshSectors(); }
     render();
   }
@@ -128,7 +138,7 @@
     if (d.base) h += `<div class="card"><h2>2b · Ligne de départ <span class="note">· si elle n'est pas sur la ligne d'arrivée</span></h2>
         <p class="hint">Le départ est rarement sur la ligne d'arrivée. Une position est suggérée d'après le GPX de référence (arrêt de quelques secondes puis accélération). Vous pouvez la déplacer en cliquant sur le plan (le fond satellite aide) ou saisir l'heure à laquelle le coureur démarre.</p>
         <div class="ctl"><span>Heure locale du départ</span><input type="text" id="startTxt" placeholder="hh:mm:ss" value="${esc(d.startText || "")}" size="9" ${tr ? "" : "disabled"}>${tr ? `<button class="btn" data-act="detect-start" title="Relancer la suggestion automatique">Détecter</button>` : ""}<button class="btn" data-act="pick-start">Placer sur la carte</button>${d.start ? `<button class="btn" data-act="clear-start" title="Le départ est alors supposé sur la ligne ou détecté sur les coureurs">Retirer</button>` : ""}</div>
-        ${d.start ? `<p class="note">Départ à <b>${d.start.s_m} m</b> après la ligne (${esc(d.start.source || "circuit")}) · le tour de départ fait ≈ ${(d.base.length_m || 0) - d.start.s_m} m${d.base.length_m - d.start.s_m < 100 ? " (trop court : pas de tour de départ)" : ""}.</p>` : ""}${d.startNote ? `<p class="note">${esc(d.startNote)}</p>` : ""}</div>`;
+        ${d.start ? (d.start.off_circuit ? `<p class="note">Départ <b>hors circuit</b> (${esc(d.start.source || "")}) : la trace rejoint le circuit à <b>${d.start.s_m} m</b> après la ligne, après ≈ ${d.start.approach_m || 0} m d'approche · le tour de départ fait ≈ ${(d.start.approach_m || 0) + (d.base.length_m || 0) - d.start.s_m} m.</p>` : `<p class="note">Départ à <b>${d.start.s_m} m</b> après la ligne (${esc(d.start.source || "circuit")}) · le tour de départ fait ≈ ${(d.base.length_m || 0) - d.start.s_m} m${d.base.length_m - d.start.s_m < 100 ? " (trop court : pas de tour de départ)" : ""}.</p>`) : ""}${d.startNote ? `<p class="note">${esc(d.startNote)}</p>` : ""}</div>`;
     h += `</div><div class="stack"><div class="card sticky"><h2>Plan</h2>${circuitMap()}</div>`;
     if (d.prof && c) {
       const v = d.prof.v_kmh, bands = c.sectors.map((s) => ({ x0: s.start_m, x1: s.end_m, color: U.CAT[U.catOf(s)], label: String(s.id) })), xs = v.map((_, i) => i * 10 + 5);
@@ -246,9 +256,9 @@
       case "del-sector": d.sectors.splice(+t.dataset.i, 1); refreshSectors(); render(); break;
       case "reset-sectors": d.sectors = [{ s: 0, category: "roulant", sub: "", label: "" }]; refreshSectors(); render(); break;
       case "suggest": if (d.base && d.track && (d.sectors.length < 2 || confirm("Remplacer les secteurs actuels par la suggestion ?"))) { d.sectors = E.suggestSectors(d.base, [d.track]).map((s, i) => ({ ...s, s: i === 0 ? 0 : s.s, label: "" })); refreshSectors(); render(); } break;
-      case "save-circuit": if (d.circuit) { addToLib(d.circuit); S.race.circuitId = d.circuit.id + "@" + d.circuit.version; d.msg = "✓ « " + d.circuit.name + " » v" + d.circuit.version + " enregistré dans ce navigateur à " + new Date().toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit" }) + " : il est disponible à l'étape Course."; render(); } break;
+      case "save-circuit": if (d.circuit) { if (!commitCircuit(d)) { render(); break; } d.msg = "✓ « " + d.circuit.name + " » v" + d.circuit.version + " enregistré dans ce navigateur à " + new Date().toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit" }) + " : il est disponible à l'étape Course."; render(); } break;
       case "dl-circuit": if (d.circuit) download(d.circuit.id + ".circuit.json", JSON.stringify(E.stripMeta(d.circuit))); break;
-      case "go-race": if (d.circuit) { addToLib(d.circuit); S.race.circuitId = d.circuit.id + "@" + d.circuit.version; } S.tab = "race"; render(); break;
+      case "go-race": if (d.circuit && !commitCircuit(d)) { render(); break; } S.tab = "race"; render(); break;
       case "rm-file": S.race.files.splice(+t.dataset.i, 1); S.results = null; S.resultsEl = null; render(); break;
       case "run": runRace(); break; case "go-results": S.tab = "results"; render(); break;
       case "dl-share": {
