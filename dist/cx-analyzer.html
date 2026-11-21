@@ -712,14 +712,14 @@ table.edit input[type=text],table.edit input[type=number],table.edit select{padd
     }
     function renderDeep() {
       const dd = st.dd, V = vis(); if (!V.length) return `<div class="card">Sélectionnez au moins un coureur.</div>`;
-      if (!dd.rider || !RIDERS.some((r) => r.id === dd.rider)) dd.rider = V[0];
-      if (!dd.cmp || !RIDERS.some((r) => r.id === dd.cmp) || dd.cmp === dd.rider) dd.cmp = V.find((x) => x !== dd.rider) || dd.rider;
+      if (!dd.rider || !V.includes(dd.rider)) { dd.rider = V[0]; dd.lap = "avg"; }
+      if (!dd.cmp || !V.includes(dd.cmp) || dd.cmp === dd.rider) { dd.cmp = V.find((x) => x !== dd.rider) || dd.rider; dd.cmpLap = "avg"; }
       const lapOpts = (r) => [["avg", "moyenne (tours" + (st.skip1 ? " 2+" : "") + ")"], ["best", "meilleur tour"], ...LAPS[r].map((l) => [String(l.lap), "tour " + l.lap])];
       const sel = (id, opts, v) => `<select id="${id}">${opts.map(([k, l]) => `<option value="${esc(k)}" ${String(v) === String(k) ? "selected" : ""}>${esc(l)}</option>`).join("")}</select>`;
       const cur = curve(dd.rider, dd.lap), cmp = curve(dd.cmp, dd.cmpLap);
       if (!cur || !cmp) return `<div class="card">Pas assez de tours pour cette sélection.</div>`;
       let h = `<div class="bar"><div class="ctl"><span>Coureur</span>${sel("ddr", RIDERS.filter((r) => st.vis.has(r.id)).map((r) => [r.id, r.name]), dd.rider)}<span>Tour</span>${sel("ddl", lapOpts(dd.rider), dd.lap)}<span>Secteur</span>${sel("dds", [["", "Tous les secteurs"], ...ORDER.map((id) => [String(id), secName(S[id])])], dd.sector || "")}</div>
-        <div class="ctl"><span>Comparer à</span>${sel("ddc", RIDERS.map((r) => [r.id, r.name]), dd.cmp)}${sel("ddcl", lapOpts(dd.cmp), dd.cmpLap)}</div>
+        <div class="ctl"><span>Comparer à</span>${sel("ddc", RIDERS.filter((r) => st.vis.has(r.id)).map((r) => [r.id, r.name]), dd.cmp)}${sel("ddcl", lapOpts(dd.cmp), dd.cmpLap)}</div>
         <div class="ctl"><span>Carte</span><div class="seg">${[["delta", "Gain / perte"], ["speed", "Vitesse"], ["type", "Type"]].map(([k, l]) => `<button class="${dd.mode === k ? "on" : ""}" data-act="mode" data-mode="${k}">${l}</button>`).join("")}</div></div></div>`;
       const bands = ORDER.map((sid) => ({ x0: S[sid].start_m, x1: S[sid].end_m, color: CAT[catOf(S[sid])], label: String(sid), sel: dd.sector === sid }));
       const gv = GRID.map((_, i) => cur.t[i] - cmp.t[i]), gm = Math.max(1, ...gv.filter(isFinite).map(Math.abs)) * 1.15, xt = [0, 500, 1000, 1500, 2000].filter((x) => x <= L_M);
