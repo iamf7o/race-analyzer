@@ -74,14 +74,20 @@
     return null;
   }
   function findCrossings(tr, P, dir, maxLat) {
-    maxLat = maxLat || DEFAULTS.crossing_max_lateral_m; const out = [], px = -dir[1], py = dir[0];
+    maxLat = maxLat || DEFAULTS.crossing_max_lateral_m; const out = [], px = -dir[1], py = dir[0]; let lastRaw = -Infinity;
     let prev = (tr.x[0] - P[0]) * dir[0] + (tr.y[0] - P[1]) * dir[1];
     for (let i = 1; i < tr.n; i++) {
       const d = (tr.x[i] - P[0]) * dir[0] + (tr.y[i] - P[1]) * dir[1];
       if (prev < 0 && d >= 0) {
         const f = -prev / (d - prev), x = tr.x[i - 1] + f * (tr.x[i] - tr.x[i - 1]), y = tr.y[i - 1] + f * (tr.y[i] - tr.y[i - 1]);
         const lat = (x - P[0]) * px + (y - P[1]) * py, t = tr.t[i - 1] + f * (tr.t[i] - tr.t[i - 1]);
-        if (Math.abs(lat) < maxLat && (!out.length || t - out[out.length - 1].t > 30)) out.push({ t, x, y, i, lateral_m: lat });
+        if (Math.abs(lat) < maxLat) {
+          // un tour de CX dure bien plus de 90 s : deux passages si rapprochés (ex. boucle ou couloir voisin qui recoupe la ligne un peu plus loin) = UN seul passage,
+          // celui qui est le plus près de la position de la ligne
+          const c = { t, x, y, i, lateral_m: lat };
+          if (out.length && t - lastRaw <= 90) { if (Math.abs(lat) < Math.abs(out[out.length - 1].lateral_m)) out[out.length - 1] = c; } else out.push(c);
+          lastRaw = t;
+        }
       }
       prev = d;
     }
