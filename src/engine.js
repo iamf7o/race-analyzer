@@ -140,9 +140,19 @@
 
   /* ---------- correspondance trace / circuit (projection avec contrainte de progression) ---------- */
   function refArrays(circuit) { return { X: circuit.ref.xy.map((p) => p[0]), Y: circuit.ref.xy.map((p) => p[1]), L: circuit.ref.xy.length }; }
+  // le suivi part du point du circuit le plus proche du premier point : à la grille, plusieurs passages du circuit (couloirs parallèles, épingle)
+  // peuvent être presque aussi proches ; on essaie donc plusieurs points de départ plausibles et on garde celui qui colle le mieux à toute la trace
   function matchTrack(tr, ref, P) {
-    P = { ...DEFAULTS, ...(P || {}) }; const { X, Y, L } = ref, n = tr.n, su = new Float64Array(n), lat = new Float64Array(n);
-    let best = 0, bd = Infinity; for (let k = 0; k < L; k++) { const d = Math.hypot(X[k] - tr.x[0], Y[k] - tr.y[0]); if (d < bd) { bd = d; best = k; } }
+    P = { ...DEFAULTS, ...(P || {}) }; const { X, Y, L } = ref, d0 = new Float64Array(L); let bd0 = Infinity;
+    for (let k = 0; k < L; k++) { d0[k] = Math.hypot(X[k] - tr.x[0], Y[k] - tr.y[0]); if (d0[k] < bd0) bd0 = d0[k]; }
+    const cands = []; for (let k = 0; k < L; k++) { if (d0[k] > bd0 + 25) continue; let isMin = true; for (let q = -12; q <= 12 && isMin; q++) if (q && d0[pmod(k + q, L)] < d0[k]) isMin = false; if (isMin) cands.push(k); }
+    cands.sort((a, b) => d0[a] - d0[b]); const tops = []; cands.forEach((k) => { if (tops.length < 5 && tops.every((t) => Math.abs(cdiff(k, t, L)) > 20)) tops.push(k); });
+    let bestRes = null, bestCost = Infinity;
+    for (const k0 of tops.length ? tops : [0]) { const r = matchFrom(tr, ref, P, k0); let c = 0; for (let i = 0; i < tr.n; i++) c += r.lat[i] + (r.lat[i] > P.accept_lateral_m ? 50 : 0); if (c < bestCost - 1e-9) { bestCost = c; bestRes = r; } }
+    return bestRes;
+  }
+  function matchFrom(tr, ref, P, best) {
+    const { X, Y, L } = ref, n = tr.n, su = new Float64Array(n), lat = new Float64Array(n); const bd = Math.hypot(X[best] - tr.x[0], Y[best] - tr.y[0]);
     let s = best, bad = 0; su[0] = s; lat[0] = bd;
     for (let i = 1; i < n; i++) {
       const base = Math.trunc(s); let kk = 0, dm = Infinity;

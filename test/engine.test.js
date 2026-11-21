@@ -138,3 +138,16 @@ test("clic de départ : la trace lève l'ambiguïté quand deux passages du circ
   const c = E.stripMeta(makeCircuit()), R = rideOffStart({ away: 0.1 }), tr = E.prepareTrack(R.pts, proj);
   const sp = E.startFromClick(c, tr, R.P[0], R.P[1]); assert.ok(!sp.off_circuit); assert.ok(Math.abs(sp.s_m - 1000) < 15, "s " + sp.s_m);
 });
+
+// couloirs parallèles : un circuit en épingle (aller / retour distants de 15 m) ; la grille est entre les deux couloirs
+test("épingle : un départ équidistant de deux couloirs ne fait pas perdre les tours", () => {
+  const W = 400, G = 15, per = 2 * W + 2 * G;
+  const at = (s) => { s = ((s % per) + per) % per; if (s < W) return [s, 0]; if (s < W + G) return [W, s - W]; if (s < 2 * W + G) return [W - (s - W - G), G]; return [0, G - (s - 2 * W - G)]; };
+  const mk = (s0, laps, stand) => { const out = []; let t = 0, s = s0; const total = s0 + laps * per; for (let q = 0; q < stand; q++) { const [x, y] = at(s); const g = proj.inv(x, y); out.push({ t: T0 + t++, lat: g[0], lon: g[1], ele: 100 }); } while (s < total) { const [x, y] = at(s), g = proj.inv(x, y); out.push({ t: T0 + t++, lat: g[0], lon: g[1], ele: 100 }); s += 6; } return out; };
+  const ref = E.prepareTrack(mk(0, 3, 0), proj), c = E.stripMeta(E.buildCircuit({ track: ref, proj, tLine: 0.5, refLap: "auto", name: "Epingle", version: "1", sectors: [{ category: "roulant" }] }));
+  // départ à mi-chemin du retour, décalé de 7,6 m côté « aller » : à peine plus proche de l'aller que du retour
+  const sStart = W + G + 250, pts = mk(sStart, 3, 10).map((p, i) => { if (i >= 12) return p; const q = proj.fwd(p.lat, p.lon); const g = proj.inv(q[0], q[1] - 7.6); return { ...p, lat: g[0], lon: g[1] }; });
+  const D = E.computeRace({ circuit: c, race: { name: "t", tz_offset_min: 0 }, riders: [{ id: "a", name: "A", points: pts }] });
+  const laps = D.laps.filter((l) => l.rider === "a"); assert.ok(laps.length >= 2, "tours détectés : " + laps.length);
+  const lt = laps.slice(0, 2).map((l) => l.duration_s); assert.ok(lt.every((d) => Math.abs(d - per / 6) < 6), "durées " + lt);
+});
