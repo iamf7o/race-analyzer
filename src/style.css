@@ -48,3 +48,6 @@ svg text{fill:var(--muted);font-size:11px}svg .axis{stroke:var(--line)}svg .grid
 table.edit input[type=text],table.edit input[type=number],table.edit select{padding:3px 6px}
 
 .mapwrap{position:relative}.mapwrap svg{touch-action:none}.zoomctl{position:absolute;top:8px;right:8px;display:flex;flex-direction:column;gap:4px;z-index:2}.zoomctl button{width:32px;height:32px;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--ink);font-size:18px;line-height:1;cursor:pointer}.zoomctl button:hover{border-color:var(--ink)}
+.zoomctl .panpad{display:grid;grid-template-columns:repeat(2,32px);gap:4px;margin-top:6px}.zoomctl .panpad button{font-size:11px}.zoomctl .panpad button[data-pan="u"],.zoomctl .panpad button[data-pan="d"]{grid-column:span 2}
+.sticky{position:sticky;top:8px;z-index:3}.sticky .mapwrap svg{max-height:calc(100vh - 110px);width:auto;max-width:100%;margin:0 auto}
+@media (max-width:900px){.sticky{position:static}.sticky .mapwrap svg{max-height:none;width:100%}}

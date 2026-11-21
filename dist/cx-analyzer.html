@@ -54,6 +54,9 @@ svg text{fill:var(--muted);font-size:11px}svg .axis{stroke:var(--line)}svg .grid
 table.edit input[type=text],table.edit input[type=number],table.edit select{padding:3px 6px}
 
 .mapwrap{position:relative}.mapwrap svg{touch-action:none}.zoomctl{position:absolute;top:8px;right:8px;display:flex;flex-direction:column;gap:4px;z-index:2}.zoomctl button{width:32px;height:32px;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--ink);font-size:18px;line-height:1;cursor:pointer}.zoomctl button:hover{border-color:var(--ink)}
+.zoomctl .panpad{display:grid;grid-template-columns:repeat(2,32px);gap:4px;margin-top:6px}.zoomctl .panpad button{font-size:11px}.zoomctl .panpad button[data-pan="u"],.zoomctl .panpad button[data-pan="d"]{grid-column:span 2}
+.sticky{position:sticky;top:8px;z-index:3}.sticky .mapwrap svg{max-height:calc(100vh - 110px);width:auto;max-width:100%;margin:0 auto}
+@media (max-width:900px){.sticky{position:static}.sticky .mapwrap svg{max-height:none;width:100%}}
 </style>
 </head>
 <body>
@@ -100,7 +103,8 @@ table.edit input[type=text],table.edit input[type=number],table.edit select{padd
       const body = m[3] || ""; const ts = (/<time>\s*([^<\s]+)\s*<\/time>/.exec(body) || [])[1];
       const t = ts ? Date.parse(ts) / 1000 : NaN; if (!isFinite(t)) { noTime++; continue; }
       const ele = parseFloat((/<ele>\s*([^<\s]+)\s*<\/ele>/.exec(body) || [])[1]);
-      pts.push({ t, lat, lon, ele: isFinite(ele) ? ele : null });
+      const pw = parseFloat((/<(?:\w+:)?(?:power|PowerInWatts|watts)>\s*([^<\s]+)\s*<\/(?:\w+:)?(?:power|PowerInWatts|watts)>/i.exec(body) || [])[1]);
+      pts.push({ t, lat, lon, ele: isFinite(ele) ? ele : null, power: isFinite(pw) && pw >= 0 && pw < 3000 ? pw : null });
     }
     if (noTime) warnings.push(noTime + " point(s) sans horodatage ignoré(s)");
     if (noCoord) warnings.push(noCoord + " point(s) à coordonnées invalides ignoré(s)");
@@ -115,21 +119,21 @@ table.edit input[type=text],table.edit input[type=number],table.edit select{padd
 
   /* ---------- trace préparée + qualité ---------- */
   function prepareTrack(points, proj) {
-    const tr = { t: [], x: [], y: [], lat: [], lon: [], ele: [], t0: null, dropped: 0 }; let last = -Infinity;
+    const tr = { t: [], x: [], y: [], lat: [], lon: [], ele: [], pw: [], t0: null, dropped: 0 }; let last = -Infinity;
     for (const p of points) {
       if (!(p.t > last)) { tr.dropped++; continue; }
       last = p.t; if (tr.t0 === null) tr.t0 = p.t;
       const xy = proj.fwd(p.lat, p.lon);
-      tr.t.push(p.t - tr.t0); tr.x.push(xy[0]); tr.y.push(xy[1]); tr.lat.push(p.lat); tr.lon.push(p.lon); tr.ele.push(p.ele);
+      tr.t.push(p.t - tr.t0); tr.x.push(xy[0]); tr.y.push(xy[1]); tr.lat.push(p.lat); tr.lon.push(p.lon); tr.ele.push(p.ele); tr.pw.push(p.power == null ? null : p.power);
     }
-    tr.n = tr.t.length;
+    tr.n = tr.t.length; { const pv = tr.pw.filter((x) => x !== null); tr.has_power = tr.n > 0 && pv.length >= 0.5 * tr.n && pv.some((x) => x > 0); }
     const dts = [], v = [new Array(1).fill(0)[0]]; let gaps = 0, outliers = 0, stationary = 0, vmax = 0, dist = 0;
     for (let i = 1; i < tr.n; i++) {
       const dt = tr.t[i] - tr.t[i - 1], d = Math.hypot(tr.x[i] - tr.x[i - 1], tr.y[i] - tr.y[i - 1]); dts.push(dt); dist += d;
       if (dt > 5) gaps++; if (d < 0.05) stationary++; const sp = d / dt; if (sp > vmax) vmax = sp; if (sp > 25) outliers++;
     }
     tr.quality = { point_count: tr.n, duration_s: tr.n ? tr.t[tr.n - 1] : 0, distance_m: dist, median_interval_s: median(dts), gaps_gt5s: gaps, non_monotonic_dropped: tr.dropped,
-      stationary_points: stationary, vmax_kmh: vmax * 3.6, speed_outliers: outliers, start_utc: tr.t0 };
+      stationary_points: stationary, vmax_kmh: vmax * 3.6, speed_outliers: outliers, start_utc: tr.t0, has_power: tr.has_power };
     return tr;
   }
   const posAt = (tr, t) => { const j = bisectLeft(tr.t, t); if (j <= 0) return [tr.x[0], tr.y[0]]; if (j >= tr.n) return [tr.x[tr.n - 1], tr.y[tr.n - 1]]; const f = (t - tr.t[j - 1]) / (tr.t[j] - tr.t[j - 1]); return [tr.x[j - 1] + f * (tr.x[j] - tr.x[j - 1]), tr.y[j - 1] + f * (tr.y[j] - tr.y[j - 1])]; };
@@ -271,6 +275,14 @@ table.edit input[type=text],table.edit input[type=number],table.edit select{padd
   /* ---------- départ, coup de feu, fin de course ---------- */
   const cdiff = (a, b, L) => { let d = (a - b) % L; if (d > L / 2) d -= L; if (d < -L / 2) d += L; return d; };
   // départs arrêtés : >= 15 s quasi immobile puis mise en mouvement. t = instant de la mise en mouvement (secondes relatives à tr.t0), s = abscisse (m) modulo L
+  // point de départ pour l'indice i de la trace : sur le circuit (abscisse issue du suivi) ou HORS circuit (ex. portion d'accès jamais reparcourue) :
+  // dans ce cas on garde la position réelle (x, y) et on prend comme abscisse le point où la trace rejoint le circuit
+  function startPoint(tr, m, L, i, P) {
+    if (m.lat[i] <= P.accept_lateral_m) return { s_m: Math.round(pmod(m.su[i], L)) };
+    let j = i; while (j < tr.n - 1 && m.lat[j] > P.flag_lateral_m) j++;
+    let ap = 0; for (let q = i + 1; q <= j; q++) ap += Math.hypot(tr.x[q] - tr.x[q - 1], tr.y[q] - tr.y[q - 1]);
+    return { s_m: Math.round(pmod(m.su[j], L)), off_circuit: true, x: Math.round(tr.x[i] * 10) / 10, y: Math.round(tr.y[i] * 10) / 10, approach_m: Math.round(ap) };
+  }
   function standingStarts(tr, m, L, P) {
     const n = tr.n, sp = new Float64Array(n), out = [], tmax = tr.t[0] + ((P && P.start_search_min) || 40) * 60;
     for (let i = 1; i < n; i++) { const dt = tr.t[i] - tr.t[i - 1]; sp[i] = dt > 0 ? Math.hypot(tr.x[i] - tr.x[i - 1], tr.y[i] - tr.y[i - 1]) / dt : 0; }
@@ -280,13 +292,13 @@ table.edit input[type=text],table.edit input[type=number],table.edit select{padd
       let go = -1; for (let q = i; q <= i + 10 && q < n; q++) if (sp[q] > 1.5) { go = q; break; }
       if (go < 0) continue; let fast = false; for (let q = go; q <= go + 8 && q < n; q++) if (sp[q] > 4) { fast = true; break; }
       if (!fast) continue;
-      out.push({ t: tr.t[go - 1], s: pmod(m.su[go - 1], L), i: go - 1 }); i = go + 60;
+      const sp0 = startPoint(tr, m, L, go - 1, { ...DEFAULTS, ...(P || {}) }); out.push({ t: tr.t[go - 1], s: sp0.s_m, i: go - 1, x: tr.x[go - 1], y: tr.y[go - 1], off: !!sp0.off_circuit, sp: sp0 }); i = go + 60;
     }
     return out;
   }
   // consensus : l'instant partagé par le plus de coureurs (± win s) ; position = médiane circulaire
   function consensus(lists, L, win, near) {
-    const flat = []; lists.forEach((arr, r) => arr.forEach((x) => { if (!near || Math.abs(cdiff(x.s, near, L)) < 60) flat.push({ t: x.t, s: x.s, r }); }));
+    const flat = []; lists.forEach((arr, r) => arr.forEach((x) => { const ok = near === null || near === undefined || (typeof near === "object" ? Math.hypot(x.x - near.x, x.y - near.y) < 60 : Math.abs(cdiff(x.s, near, L)) < 60); if (ok) flat.push({ t: x.t, s: x.s, r, off: x.off, x: x.x, y: x.y, sp: x.sp }); }));
     let best = null;
     for (const a of flat) {
       const mem = new Map(); for (const b of flat) if (Math.abs(b.t - a.t) <= win) { const c = mem.get(b.r); if (!c || Math.abs(b.t - a.t) < Math.abs(c.t - a.t)) mem.set(b.r, b); }
@@ -294,17 +306,30 @@ table.edit input[type=text],table.edit input[type=number],table.edit select{padd
     }
     if (!best) return null;
     const s0 = best.arr[0].s, offs = best.arr.map((x) => cdiff(x.s, s0, L));
-    return { t: median(best.arr.map((x) => x.t)), s: pmod(s0 + median(offs), L), n: best.arr.length };
+    return { t: median(best.arr.map((x) => x.t)), s: pmod(s0 + median(offs), L), n: best.arr.length, off: best.arr[0].off, xy: best.arr[0].off ? [best.arr[0].x, best.arr[0].y] : null };
   }
   // pour la page Circuit : départs arrêtés détectés dans la trace de référence (t absolu UTC, s en m)
   function detectStart(circuit, tr, P) {
     P = { ...DEFAULTS, ...(P || {}) }; const ref = refArrays(circuit), m = matchTrack(tr, ref, P);
-    return standingStarts(tr, m, ref.L, P).map((x) => ({ t_utc: tr.t0 + x.t, s_m: Math.round(x.s) }));
+    return standingStarts(tr, m, ref.L, P).map((x) => ({ t_utc: tr.t0 + x.t, ...x.sp }));
   }
   function startAtTime(circuit, tr, tAbs, P) {
     P = { ...DEFAULTS, ...(P || {}) }; const ref = refArrays(circuit), m = matchTrack(tr, ref, P), t = tAbs - tr.t0;
     let b = 0, bd = Infinity; for (let i = 0; i < tr.n; i++) { const d = Math.abs(tr.t[i] - t); if (d < bd) { bd = d; b = i; } }
-    return bd > 30 ? null : { t_utc: tAbs, s_m: Math.round(pmod(m.su[b], ref.L)) };
+    return bd > 30 ? null : { t_utc: tAbs, ...startPoint(tr, m, ref.L, b, P) };
+  }
+  // départ désigné par un clic (x, y en m dans la projection du circuit) : on s'appuie sur la TRACE (suivi de progression) pour lever les ambiguïtés
+  // quand plusieurs passages du circuit sont proches, et on accepte un départ hors circuit tant que le clic est sur la trace (< 30 m)
+  function startFromClick(circuit, tr, x, y, P) {
+    P = { ...DEFAULTS, ...(P || {}) }; const ref = refArrays(circuit);
+    if (tr && tr.n) { let b = 0, bd = Infinity; for (let i = 0; i < tr.n; i++) { const d = Math.hypot(tr.x[i] - x, tr.y[i] - y); if (d < bd) { bd = d; b = i; } } if (bd < 30) return startPoint(tr, matchTrack(tr, ref, P), ref.L, b, P); }
+    let b = 0, bd = Infinity; for (let k = 0; k < ref.L; k++) { const d = Math.hypot(ref.X[k] - x, ref.Y[k] - y); if (d < bd) { bd = d; b = k; } } return { s_m: b };
+  }
+  // puissance moyenne et pic (W) entre deux instants (secondes relatives) : échantillons enregistrés, zéros inclus (arrêts de pédalage)
+  function powerStats(tr, ta, tb) {
+    if (!tr.has_power) return { avg: null, peak: null, n: 0 };
+    let s = 0, n = 0, mx = 0; for (let i = bisectLeft(tr.t, ta); i < tr.n && tr.t[i] < tb; i++) { const v = tr.pw[i]; if (v === null) continue; s += v; n++; if (v > mx) mx = v; }
+    return n ? { avg: Math.round(s / n * 10) / 10, peak: Math.round(mx), n } : { avg: null, peak: null, n: 0 };
   }
   function suAtTime(su, t, x) { const j = bisectLeft(t, x); if (j <= 0) return su[0]; if (j >= t.length) return su[t.length - 1]; const f = (x - t[j - 1]) / (t[j] - t[j - 1] || 1); return su[j - 1] + f * (su[j] - su[j - 1]); }
 
@@ -320,6 +345,7 @@ table.edit input[type=text],table.edit input[type=number],table.edit select{padd
     const hhmmss = (e) => new Date((e + tz * 60) * 1000).toISOString().substr(11, 8);
     out.sectors.forEach((s) => { s.ref_time_local = s.ref_time_utc ? hhmmss(s.ref_time_utc) : ""; });
     const circStart = circuit.start && isFinite(circuit.start.s_m) ? circuit.start.s_m : null;
+    const circOff = circuit.start && circuit.start.off_circuit && isFinite(circuit.start.x) && isFinite(circuit.start.y) ? { x: circuit.start.x, y: circuit.start.y } : null;
 
     // 1) lecture, suivi et passages de ligne de chaque coureur
     const ctxs = [];
@@ -340,10 +366,10 @@ table.edit input[type=text],table.edit input[type=number],table.edit select{padd
     const dayBase = ctxs.length ? Math.floor((ctxs[0].tr.t0 + tz * 60) / 86400) * 86400 - tz * 60 : 0;
     const catInfo = {};
     for (const c of cats) {
-      const mem = ctxs.filter((x) => x.cat && x.cat.id === c.id), info = { id: c.id, label: c.label, duration_min: c.duration_min, gun_utc: null, gun_local: "", gun_source: "non détecté", start_m: circStart, start_source: circStart !== null ? "circuit" : "non détecté", n_riders: mem.length };
+      const mem = ctxs.filter((x) => x.cat && x.cat.id === c.id), info = { id: c.id, label: c.label, duration_min: c.duration_min, gun_utc: null, gun_local: "", gun_source: "non détecté", start_m: circStart, start_source: circStart !== null ? "circuit" : "non détecté", start_off: circOff ? [circOff.x, circOff.y] : null, n_riders: mem.length };
       if (c.gun_local_s !== null && isFinite(c.gun_local_s)) { info.gun_utc = dayBase + c.gun_local_s; info.gun_source = "saisi"; }
-      const cs = mem.length ? consensus(mem.map((x) => x.cands), L, 25, circStart) : null;
-      if (cs) { if (info.gun_utc === null) { info.gun_utc = mem[0].tr.t0 + cs.t; info.gun_source = "détecté (" + cs.n + " coureur" + (cs.n > 1 ? "s" : "") + ")"; } if (circStart === null) { info.start_m = Math.round(cs.s); info.start_source = "détecté"; } }
+      const cs = mem.length ? consensus(mem.map((x) => x.cands), L, 25, circOff || circStart) : null;
+      if (cs) { if (info.gun_utc === null) { info.gun_utc = mem[0].tr.t0 + cs.t; info.gun_source = "détecté (" + cs.n + " coureur" + (cs.n > 1 ? "s" : "") + ")"; } if (circStart === null) { info.start_m = Math.round(cs.s); info.start_source = "détecté"; if (cs.off) info.start_off = cs.xy; } }
       if (info.gun_utc !== null) info.gun_local = hhmmss(info.gun_utc);
       catInfo[c.id] = info; out.categories.push(info);
     }
@@ -354,7 +380,8 @@ table.edit input[type=text],table.edit input[type=number],table.edit select{padd
       let latmax = 0, np = 0; for (let i = bisectLeft(su, A); i < tr.n && su[i] <= B; i++) { np++; if (m.lat[i] > latmax) latmax = m.lat[i]; }
       const dur = tsb - tsa, len = sec.end_m - sec.start_m, unc = Math.SQRT2 * P.noise_m / (len / dur);
       let conf = "ok"; if (latmax > P.flag_lateral_m) conf = "à vérifier (écart latéral > " + P.flag_lateral_m + " m)"; else if (unc / dur > 0.15) conf = "peu fiable (secteur court)";
-      return { rider: ctx.r.id, lap: lapno, sector: sec.id, category: sec.category, start_s: tsa, end_s: tsb, duration_s: dur, length_m: len, avg_speed_kmh: len / dur * 3.6, lateral_max_m: latmax, n_points: np, unc_s: unc, confidence: conf };
+      const pwr = powerStats(tr, tsa, tsb);
+      return { rider: ctx.r.id, lap: lapno, sector: sec.id, category: sec.category, start_s: tsa, end_s: tsb, duration_s: dur, power_avg_w: pwr.avg, power_peak_w: pwr.peak, length_m: len, avg_speed_kmh: len / dur * 3.6, lateral_max_m: latmax, n_points: np, unc_s: unc, confidence: conf };
     };
     for (const ctx of ctxs) {
       const { r, rider, cat, tr, m, su, t } = ctx, ci = cat ? catInfo[cat.id] : null, gunKnown = ci && ci.gun_utc !== null;
@@ -364,7 +391,12 @@ table.edit input[type=text],table.edit input[type=number],table.edit select{padd
         if (!C.length) { rider.status = "rejeté"; rider.warnings.push("Aucun passage de ligne après le coup de feu (" + ci.gun_local + ")."); continue; }
         // tour de départ : de la mise en route à la première ligne, si le départ n'est pas sur la ligne
         if (gunRel >= t[0] - 5 && ci.start_m !== null) {
-          const sg = suAtTime(su, t, gunRel), off = Math.abs(cdiff(pmod(sg, L), ci.start_m, L)), covered = C[0][0] * L - sg;
+          let sg, off, covered;
+          if (ci.start_off) {   // départ hors circuit : écart géographique à la grille ; distance = chemin réellement parcouru ; secteurs à partir du point de jonction
+            const gi = Math.max(0, Math.min(tr.n - 1, bisectLeft(t, gunRel))), ge = Math.max(gi, Math.min(tr.n - 1, bisectLeft(t, C[0][1])));
+            off = Math.hypot(tr.x[gi] - ci.start_off[0], tr.y[gi] - ci.start_off[1]); covered = 0; for (let q = gi + 1; q <= ge; q++) covered += Math.hypot(tr.x[q] - tr.x[q - 1], tr.y[q] - tr.y[q - 1]);
+            sg = (C[0][0] - 1) * L + ci.start_m;
+          } else { sg = suAtTime(su, t, gunRel); off = Math.abs(cdiff(pmod(sg, L), ci.start_m, L)); covered = C[0][0] * L - sg; }
           if (off > 60) rider.info.push("Pas sur la grille au coup de feu (écart " + Math.round(off) + " m) : tour de départ ignoré.");
           else if (covered >= 100) t0lap = { k: C[0][0] - 1, sg, covered };
         } else if (gunRel < t[0] - 5) rider.info.push("Le fichier commence après le coup de feu : tour de départ non analysé.");
@@ -379,12 +411,12 @@ table.edit input[type=text],table.edit input[type=number],table.edit select{padd
       let latFlagged = 0, latFar = 0; for (let i = 0; i < tr.n; i++) if (m.lat[i] > P.accept_lateral_m) latFar++;
       for (let li = 0; li < C.length - 1; li++) {
         const [k, ta] = C[li], tb = C[li + 1][1], lapno = li + 1;
-        out.laps.push({ rider: r.id, lap: lapno, duration_s: tb - ta, start_s: ta, end_s: tb, abs_start: tr.t0 + ta, abs_end: tr.t0 + tb, start_local: hhmmss(tr.t0 + ta) });
+        out.laps.push({ rider: r.id, lap: lapno, duration_s: tb - ta, start_s: ta, end_s: tb, abs_start: tr.t0 + ta, abs_end: tr.t0 + tb, start_local: hhmmss(tr.t0 + ta), power_avg_w: powerStats(tr, ta, tb).avg });
         const grid = []; for (let g = 0; g <= L; g += P.grid_m) { const q = tAt(su, t, k * L + g); grid.push(q === null ? null : Math.round((q - ta) * 100) / 100); }
         (out.gaps[r.id] = out.gaps[r.id] || {})[lapno] = grid;
         for (const sec of sectors) { const sr = sectorRow(ctx, k, sec, lapno); if (sr) { if (sr.confidence.startsWith("à vérifier")) latFlagged++; out.results.push(sr); } }
       }
-      rider.laps_detected = C.length - 1; rider.finished = finished;
+      rider.laps_detected = C.length - 1; rider.finished = finished; rider.has_power = !!tr.has_power; if (tr.has_power) out.has_power = true;
       if (gunKnown) {
         rider.race_laps = rider.laps_detected + (t0lap ? 1 : 0);
         if (finished === true) rider.race_time_s = C[C.length - 1][1] - gunRel;
@@ -422,10 +454,10 @@ table.edit input[type=text],table.edit input[type=number],table.edit select{padd
   /* ---------- exports ---------- */
   const q = (v) => { const s = String(v); return /[",\n;]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; };
   const toCSV = (rows, cols) => [cols.join(",")].concat(rows.map((r) => cols.map((c) => q(r[c] === undefined || r[c] === null ? "" : (typeof r[c] === "number" ? +r[c].toFixed(3) : r[c]))).join(","))).join("\n");
-  const lapsCSV = (D) => toCSV(D.laps, ["rider", "lap", "start_local", "duration_s", "abs_start", "abs_end"]);
-  const sectorsCSV = (D) => toCSV(D.results.map((r) => ({ ...r, sub: (D.sectors.find((s) => s.id === r.sector) || {}).sub })), ["rider", "lap", "sector", "category", "sub", "duration_s", "length_m", "avg_speed_kmh", "lateral_max_m", "unc_s", "confidence"]);
+  const lapsCSV = (D) => toCSV(D.laps, ["rider", "lap", "start_local", "duration_s", "power_avg_w", "abs_start", "abs_end"]);
+  const sectorsCSV = (D) => toCSV(D.results.map((r) => ({ ...r, sub: (D.sectors.find((s) => s.id === r.sector) || {}).sub })), ["rider", "lap", "sector", "category", "sub", "duration_s", "length_m", "avg_speed_kmh", "power_avg_w", "power_peak_w", "lateral_max_m", "unc_s", "confidence"]);
 
-  return { ENGINE_VERSION, SCHEMA_VERSION, DEFAULTS, parseGPX, makeProjection, prepareTrack, posAt, headingAt, findCrossings, buildCircuit, withSectors, stripMeta, matchTrack, speedProfile, curvatureProfile, suggestSectors, computeRace, detectStart, startAtTime, lapsCSV, sectorsCSV, median, mean, slug, refArrays };
+  return { ENGINE_VERSION, SCHEMA_VERSION, DEFAULTS, parseGPX, makeProjection, prepareTrack, posAt, headingAt, findCrossings, buildCircuit, withSectors, stripMeta, matchTrack, speedProfile, curvatureProfile, suggestSectors, computeRace, detectStart, startAtTime, startFromClick, lapsCSV, sectorsCSV, median, mean, slug, refArrays };
 });
 </script>
 <script>/*! Cyclocross Analyzer — éléments d'interface partagés (graphiques SVG, infobulle, fond de carte). Sans dépendance. */
@@ -510,31 +542,36 @@ table.edit input[type=text],table.edit input[type=number],table.edit select{padd
   U.tilesSVG = function (toSVG, bbox) {
     const tx = (lon, z) => (lon + 180) / 360 * Math.pow(2, z), ty = (lat, z) => (1 - Math.log(Math.tan(lat * Math.PI / 180) + 1 / Math.cos(lat * Math.PI / 180)) / Math.PI) / 2 * Math.pow(2, z);
     const lonOf = (x, z) => x / Math.pow(2, z) * 360 - 180, latOf = (y, z) => Math.atan(Math.sinh(Math.PI * (1 - 2 * y / Math.pow(2, z)))) * 180 / Math.PI;
-    let z = U.base === "sat" ? 19 : 18; for (; z > 12; z--) { const nx = Math.floor(tx(bbox.maxLon, z)) - Math.floor(tx(bbox.minLon, z)) + 1, ny = Math.floor(ty(bbox.minLat, z)) - Math.floor(ty(bbox.maxLat, z)) + 1; if (nx * ny <= 30) break; }
+    let z = U.base === "sat" ? 19 : 18; for (; z > 12; z--) { const nx = Math.floor(tx(bbox.maxLon, z)) - Math.floor(tx(bbox.minLon, z)) + 1, ny = Math.floor(ty(bbox.minLat, z)) - Math.floor(ty(bbox.maxLat, z)) + 1; if (nx * ny <= 48) break; }
     let out = ""; const x0 = Math.floor(tx(bbox.minLon, z)), x1 = Math.floor(tx(bbox.maxLon, z)), y0 = Math.floor(ty(bbox.maxLat, z)), y1 = Math.floor(ty(bbox.minLat, z));
     for (let x = x0; x <= x1; x++) for (let y = y0; y <= y1; y++) {
       const nw = toSVG(latOf(y, z), lonOf(x, z)), se = toSVG(latOf(y + 1, z), lonOf(x + 1, z));
-      out += `<image href="${U.tileURL(z, x, y)}" onerror="this.style.display='none'" referrerpolicy="no-referrer" x="${nw[0].toFixed(1)}" y="${nw[1].toFixed(1)}" width="${(se[0] - nw[0] + 0.6).toFixed(1)}" height="${(se[1] - nw[1] + 0.6).toFixed(1)}" preserveAspectRatio="none" opacity="1"/>`;
+      out += `<image draggable="false" pointer-events="none" href="${U.tileURL(z, x, y)}" onerror="this.style.display='none'" referrerpolicy="no-referrer" x="${nw[0].toFixed(1)}" y="${nw[1].toFixed(1)}" width="${(se[0] - nw[0] + 0.6).toFixed(1)}" height="${(se[1] - nw[1] + 0.6).toFixed(1)}" preserveAspectRatio="none" opacity="1"/>`;
     }
     return out;
   };
   // zoom (molette, boutons) et déplacement (glisser) d'une carte SVG ; `view` conserve le cadrage entre deux rendus
-  U.zoomCtl = '<div class="zoomctl"><button type="button" data-zoom="in" title="Zoom avant">+</button><button type="button" data-zoom="out" title="Zoom arrière">−</button><button type="button" data-zoom="reset" title="Vue d\'ensemble">⤢</button></div>';
+  U.PAN_MARGIN = 0.3;
+  U.zoomCtl = '<div class="zoomctl"><button type="button" data-zoom="in" title="Zoom avant">+</button><button type="button" data-zoom="out" title="Zoom arrière">−</button><button type="button" data-zoom="reset" title="Vue d\'ensemble">⤢</button><span class="panpad"><button type="button" data-pan="u" title="Haut">▲</button><button type="button" data-pan="l" title="Gauche">◀</button><button type="button" data-pan="r" title="Droite">▶</button><button type="button" data-pan="d" title="Bas">▼</button></span></div>';
   U.attachZoom = function (svg, view) {
     if (!svg || !svg.viewBox || !svg.viewBox.baseVal) return;
     const vb = svg.viewBox.baseVal, W = vb.width, H = vb.height; if (!view.w) Object.assign(view, { x: 0, y: 0, w: W, h: H });
-    const clamp = () => { view.x = Math.min(Math.max(0, view.x), W - view.w); view.y = Math.min(Math.max(0, view.y), H - view.h); };
+    const M = U.PAN_MARGIN * W;   // on peut sortir du cadre de 30 % de la largeur de la trace, même au zoom minimal
+    const clamp = () => { view.x = Math.min(Math.max(-M, view.x), W - view.w + M); view.y = Math.min(Math.max(-M, view.y), H - view.h + M); };
     const apply = () => { clamp(); svg.setAttribute("viewBox", view.x + " " + view.y + " " + view.w + " " + view.h); };
     const zoomAt = (fx, fy, f) => { const nw = Math.min(W, Math.max(W / 16, view.w * f)), nh = nw * H / W; view.x += (view.w - nw) * fx; view.y += (view.h - nh) * fy; view.w = nw; view.h = nh; apply(); };
     apply();
     svg.addEventListener("wheel", (e) => { e.preventDefault(); const r = svg.getBoundingClientRect(); zoomAt((e.clientX - r.left) / r.width, (e.clientY - r.top) / r.height, e.deltaY < 0 ? 0.8 : 1.25); }, { passive: false });
     let drag = null;
-    svg.addEventListener("pointerdown", (e) => { if (e.button === 0) drag = { x: e.clientX, y: e.clientY, vx: view.x, vy: view.y, moved: false }; });
+    svg.style.userSelect = "none"; svg.style.webkitUserSelect = "none"; svg.style.touchAction = "none";
+    svg.addEventListener("dragstart", (e) => e.preventDefault());          // pas de « glisser-déposer d'image » du navigateur sur les tuiles
+    svg.addEventListener("pointerdown", (e) => { if (e.button !== 0) return; drag = { x: e.clientX, y: e.clientY, vx: view.x, vy: view.y, moved: false }; try { svg.setPointerCapture(e.pointerId); } catch (_) {} });
     svg.addEventListener("pointermove", (e) => { if (!drag) return; const r = svg.getBoundingClientRect(), dx = e.clientX - drag.x, dy = e.clientY - drag.y; if (!drag.moved && Math.hypot(dx, dy) < 5) return; drag.moved = true; view.x = drag.vx - dx * view.w / r.width; view.y = drag.vy - dy * view.h / r.height; apply(); if (U.hideTip) U.hideTip(); });
     const end = () => { if (drag && drag.moved) { svg.__dragged = true; setTimeout(() => (svg.__dragged = false), 60); } drag = null; };
-    svg.addEventListener("pointerup", end); svg.addEventListener("pointerleave", end);
+    svg.addEventListener("pointerup", end); svg.addEventListener("pointercancel", end); svg.addEventListener("lostpointercapture", end);
     svg.addEventListener("click", (e) => { if (svg.__dragged) { svg.__dragged = false; e.stopImmediatePropagation(); e.preventDefault(); } }, true);
     if (svg.parentNode) svg.parentNode.querySelectorAll("[data-zoom]").forEach((b) => (b.onclick = (e) => { e.stopPropagation(); if (b.dataset.zoom === "reset") { Object.assign(view, { x: 0, y: 0, w: W, h: H }); apply(); } else zoomAt(0.5, 0.5, b.dataset.zoom === "in" ? 0.6 : 1 / 0.6); }));
+    if (svg.parentNode) svg.parentNode.querySelectorAll("[data-pan]").forEach((b) => (b.onclick = (e) => { e.stopPropagation(); const k = b.dataset.pan; view.x += (k === "l" ? -1 : k === "r" ? 1 : 0) * view.w * 0.25; view.y += (k === "u" ? -1 : k === "d" ? 1 : 0) * view.h * 0.25; apply(); }));
   };
   root.CXUI = U;
 })(typeof window !== "undefined" ? window : globalThis);
@@ -565,6 +602,7 @@ table.edit input[type=text],table.edit input[type=number],table.edit select{padd
     const lapDur = (r, n) => LAPS[r].find((l) => l.lap === n).duration_s;
     const secVals = (r, sid) => validLaps(r).map((n) => RES[r][n] && RES[r][n][sid] && RES[r][n][sid].duration_s).filter((x) => x != null);
     const metricFn = { mean, median, best: (a) => Math.min(...a), std };
+    const powRows = (r, sid) => validLaps(r).map((n) => RES[r][n] && RES[r][n][sid]).filter((x) => x && x.power_avg_w != null);
     const secStat = (r, sid, m) => { const v = secVals(r, sid); return v.length ? metricFn[m](v) : NaN; };
     const bestId = (vals) => { let b = null; for (const k in vals) if (isFinite(vals[k]) && (b === null || vals[k] < vals[b])) b = k; return b; };
     function curve(r, spec) {
@@ -591,7 +629,7 @@ table.edit input[type=text],table.edit input[type=number],table.edit select{padd
         const kx = (XY[i1][0] - XY[0][0]) / (LL[i1][1] - LL[0][1]), ky = (XY[i2][1] - XY[0][1]) / (LL[i2][0] - LL[0][0]);
         const toSVG = (lat, lon) => [X(XY[0][0] + (lon - LL[0][1]) * kx), Y(XY[0][1] + (lat - LL[0][0]) * ky)];
         const lats = LL.map((p) => p[0]), lons = LL.map((p) => p[1]);
-        g += `<clipPath id="mclip"><rect width="${W}" height="${H}"/></clipPath><g clip-path="url(#mclip)">${U.tilesSVG(toSVG, { minLat: Math.min(...lats) - 0.0005, maxLat: Math.max(...lats) + 0.0005, minLon: Math.min(...lons) - 0.0008, maxLon: Math.max(...lons) + 0.0008 })}</g>`;
+        const ex = (Math.max(...lons) - Math.min(...lons)) * U.PAN_MARGIN * 1.2, ey = (Math.max(...lats) - Math.min(...lats)) * U.PAN_MARGIN * 1.2; g += `<clipPath id="mclip"><rect x="${-U.PAN_MARGIN * W}" y="${-U.PAN_MARGIN * W}" width="${W * (1 + 2 * U.PAN_MARGIN)}" height="${H + 2 * U.PAN_MARGIN * W}"/></clipPath><g clip-path="url(#mclip)">${U.tilesSVG(toSVG, { minLat: Math.min(...lats) - 0.0005 - ey, maxLat: Math.max(...lats) + 0.0005 + ey, minLon: Math.min(...lons) - 0.0008 - ex, maxLon: Math.max(...lons) + 0.0008 + ex })}</g>`;
       }
       for (let i = 0; i < XY.length - 1; i++) {
         const sid = RSEC[i], s = S[sid], bin = Math.min(NB - 1, Math.floor(RS[i] / 10)); let col = CAT[catOf(s)];
@@ -626,7 +664,7 @@ table.edit input[type=text],table.edit input[type=number],table.edit select{padd
       const V = vis(); if (!V.length) return `<div class="card">Sélectionnez au moins un coureur.</div>`;
       const stats = V.map((r) => { const Ls = validLaps(r), d = Ls.map((n) => lapDur(r, n)), all = LAPS[r].map((l) => l.duration_s); return { r, n: d.length, best: Math.min(...d), mean: mean(d), med: median(d), sd: std(d), cv: std(d) / mean(d) * 100, drift: d.length >= 6 ? mean(d.slice(-3)) - mean(d.slice(0, 3)) : NaN, nAll: all.length, bestLap: Ls[d.indexOf(Math.min(...d))], finish: LAPS[r][LAPS[r].length - 1].abs_end }; });
       const bestBy = (k) => stats.reduce((b, s) => (isFinite(s[k]) && (b === null || s[k] < b[k]) ? s : b), null), reg = bestBy("cv") || bestBy("best"), bl = bestBy("best");
-      const catTot = (r, cat) => ORDER.filter((sid) => catOf(S[sid]) === cat).reduce((a, sid) => a + secStat(r, sid, "mean"), 0);
+      const catTot = (r, cat) => ORDER.filter((sid) => S[sid].category === cat).reduce((a, sid) => a + secStat(r, sid, "mean"), 0);
       const bestCat = (cat) => V.map((r) => ({ r, v: catTot(r, cat) })).filter((x) => isFinite(x.v) && x.v > 0).sort((a, b) => a.v - b.v)[0];
       const bt = bestCat("technique"), br = bestCat("roulant");
       const kpi = (l, v, d, id) => `<div class="card kpi"><div class="l">${l}</div><div class="v" style="color:${COL[id]}">${v}</div><div class="d">${d}</div></div>`;
@@ -661,25 +699,27 @@ table.edit input[type=text],table.edit input[type=number],table.edit select{padd
       const bestSec = {}; ORDER.forEach((sid) => (bestSec[sid] = Math.min(...V.map((r) => val[r][sid]).filter(isFinite))));
       const rows = ORDER.map((sid) => { const s = S[sid], best = bestSec[sid], who = bestId(Object.fromEntries(V.map((r) => [r, val[r][sid]])));
         return `<tr><td><span class="dot" style="background:${CAT[catOf(s)]}"></span>${esc(secName(s))}</td>${V.map((r) => { const v = val[r][sid]; return `<td class="cell" data-act="go" data-go='${esc(JSON.stringify({ rider: r, sector: sid, lap: "avg" }))}' style="${m === "std" ? "" : heatBg(v, best, .12)}">${m === "std" ? (isFinite(v) ? v.toFixed(2) + " s" : "–") : fmt(v)}${m !== "std" && isFinite(v) ? (v - best > 0.005 ? `<span class="sub2">${fs1(v - best)}</span>` : `<span class="sub2">meilleur</span>`) : ""}</td>`; }).join("")}<td>${m === "std" || !who ? "" : esc(R[who].name)}</td></tr>`; }).join("");
-      const cats = [["roulant", "Total roulant"], ["technique", "Total technique (hors sable)"], ["sable", "Sable"]].filter(([c]) => ORDER.some((sid) => catOf(S[sid]) === c));
-      const tot = (r, c) => ORDER.filter((sid) => catOf(S[sid]) === c).reduce((a, sid) => a + val[r][sid], 0);
-      const catRows = m === "std" ? "" : cats.map(([c, l]) => { const bt = Math.min(...V.map((r) => tot(r, c))); return `<tr style="font-weight:600"><td><span class="dot" style="background:${CAT[c]}"></span>${l}</td>${V.map((r) => `<td style="${heatBg(tot(r, c), bt, .06)}">${fmt(tot(r, c))}${tot(r, c) - bt > .005 ? `<span class="sub2">${fs1(tot(r, c) - bt)}</span>` : '<span class="sub2">meilleur</span>'}</td>`).join("")}<td>${esc(R[bestId(Object.fromEntries(V.map((r) => [r, tot(r, c)])))].name)}</td></tr>`; }).join("");
+      const subsOf = (cat) => [...new Set(ORDER.filter((sid) => S[sid].category === cat && S[sid].sub).map((sid) => S[sid].sub))];
+      const cats = []; [["roulant", "Total roulant"], ["technique", "Total technique"]].forEach(([c, l]) => { if (!ORDER.some((sid) => S[sid].category === c)) return; cats.push([c, l, null]); subsOf(c).forEach((sb) => cats.push([c, "dont " + sb, sb])); });
+      const tot = (r, c, sb) => ORDER.filter((sid) => S[sid].category === c && (sb == null || S[sid].sub === sb)).reduce((a, sid) => a + val[r][sid], 0);
+      const catRows = m === "std" ? "" : cats.map(([c, l, sb]) => { const T = (r) => tot(r, c, sb), bt = Math.min(...V.map(T)); return `<tr style="${sb ? "font-style:italic;opacity:.85" : "font-weight:600"}"><td>${sb ? "&nbsp;&nbsp;&nbsp;" : ""}<span class="dot" style="background:${CAT[sb === "sable" ? "sable" : c]}"></span>${esc(l)}</td>${V.map((r) => `<td style="${heatBg(T(r), bt, .06)}">${fmt(T(r))}${T(r) - bt > .005 ? `<span class="sub2">${fs1(T(r) - bt)}</span>` : '<span class="sub2">meilleur</span>'}</td>`).join("")}<td>${esc(R[bestId(Object.fromEntries(V.map((r) => [r, T(r)])))].name)}</td></tr>`; }).join("");
       const totalRow = m === "std" ? "" : `<tr style="font-weight:700"><td>Tour complet (somme)</td>${V.map((r) => `<td>${fmt(ORDER.reduce((a, sid) => a + val[r][sid], 0))}</td>`).join("")}<td></td></tr>`;
-      const groupsB = ORDER.map((sid) => { const s = S[sid], b = Math.min(...V.map((r) => secStat(r, sid, "mean")).filter(isFinite)); return { label: "S" + sid, sub: s.length_m + " m", go: (bar) => ({ sector: sid, rider: bar.rider, lap: "avg" }), bars: V.map((r) => { const v = secStat(r, sid, "mean") - b; return { v, color: COL[r], rider: r, tip: `<b>${secName(s)}</b><br>${R[r].name} : ${fmt(secStat(r, sid, "mean"))} (${v < 0.005 ? "meilleur" : fs1(v)})` }; }) }; });
+      const groupsB = ORDER.map((sid) => { const s = S[sid], b = Math.min(...V.map((r) => secStat(r, sid, "mean")).filter(isFinite)); return { label: "S" + sid, sub: s.label ? (s.label.length > 16 ? s.label.slice(0, 15) + "…" : s.label) : s.length_m + " m", go: (bar) => ({ sector: sid, rider: bar.rider, lap: "avg" }), bars: V.map((r) => { const v = secStat(r, sid, "mean") - b; return { v, color: COL[r], rider: r, tip: `<b>${secName(s)}</b><br>${R[r].name} : ${fmt(secStat(r, sid, "mean"))} (${v < 0.005 ? "meilleur" : fs1(v)})` }; }) }; });
+      const powCard = !D.has_power ? "" : `<div class="card" style="margin-top:12px"><h2>Puissance par secteur <span class="note">· W moyens (pic) · ${st.skip1 ? "tours 2+" : "tous tours"}</span></h2><div class="scroll"><table><thead><tr><th>Secteur</th>${V.map((r) => `<th style="color:${COL[r]}">${esc(R[r].name)}</th>`).join("")}</tr></thead><tbody>${ORDER.map((sid) => `<tr><td><span class="dot" style="background:${CAT[catOf(S[sid])]}"></span>${esc(secName(S[sid]))}</td>${V.map((r) => { const q = powRows(r, sid); return q.length ? `<td>${Math.round(mean(q.map((x) => x.power_avg_w)))} <span class="note">(${Math.max(...q.map((x) => x.power_peak_w))})</span></td>` : "<td class=\"note\">–</td>"; }).join("")}</tr>`).join("")}</tbody></table></div><div class="hint">Moyenne des puissances moyennes de chaque tour retenu, pic = meilleur échantillon enregistré (souvent 1 s). Un coureur sans capteur de puissance affiche –.</div></div>`;
       return `<div class="card"><div class="ctl"><span>Indicateur :</span><div class="seg" role="group">${mk.map(([k, l]) => `<button class="${m === k ? "on" : ""}" data-act="metric" data-metric="${k}">${l}</button>`).join("")}</div><span class="note">${st.skip1 ? "tours 2+" : "tous tours"} · cliquez une cellule pour le deep dive</span></div>
         <div class="scroll" style="margin-top:8px"><table><thead><tr><th>Secteur</th>${V.map((r) => `<th style="color:${COL[r]}">${esc(R[r].name)}</th>`).join("")}<th>Meilleur</th></tr></thead><tbody>${rows}${catRows}${totalRow}</tbody></table></div></div>
-        <div class="card" style="margin-top:12px"><h2>Temps perdu par secteur sur le meilleur du champ</h2><div class="hint">Moyenne par tour · une barre haute = secteur où ce coureur perd le plus · cliquez une barre</div><div style="max-width:900px">${U.barChart({ groups: groupsB, ylabel: "s perdues", h: 270 })}</div><div class="legend">${V.map((r) => `<span><i style="background:${COL[r]}"></i>${esc(R[r].name)}</span>`).join("")}</div></div>`;
+        ${powCard}<div class="card" style="margin-top:12px"><h2>Temps perdu par secteur sur le meilleur du champ</h2><div class="hint">Moyenne par tour · une barre haute = secteur où ce coureur perd le plus · cliquez une barre</div><div style="max-width:900px">${U.barChart({ groups: groupsB, ylabel: "s perdues", h: 270 })}</div><div class="legend">${V.map((r) => `<span><i style="background:${COL[r]}"></i>${esc(R[r].name)}</span>`).join("")}</div></div>`;
     }
     function renderDeep() {
       const dd = st.dd, V = vis(); if (!V.length) return `<div class="card">Sélectionnez au moins un coureur.</div>`;
-      if (!dd.rider || !RIDERS.some((r) => r.id === dd.rider)) dd.rider = V[0];
-      if (!dd.cmp || !RIDERS.some((r) => r.id === dd.cmp) || dd.cmp === dd.rider) dd.cmp = V.find((x) => x !== dd.rider) || dd.rider;
+      if (!dd.rider || !V.includes(dd.rider)) { dd.rider = V[0]; dd.lap = "avg"; }
+      if (!dd.cmp || !V.includes(dd.cmp) || dd.cmp === dd.rider) { dd.cmp = V.find((x) => x !== dd.rider) || dd.rider; dd.cmpLap = "avg"; }
       const lapOpts = (r) => [["avg", "moyenne (tours" + (st.skip1 ? " 2+" : "") + ")"], ["best", "meilleur tour"], ...LAPS[r].map((l) => [String(l.lap), "tour " + l.lap])];
       const sel = (id, opts, v) => `<select id="${id}">${opts.map(([k, l]) => `<option value="${esc(k)}" ${String(v) === String(k) ? "selected" : ""}>${esc(l)}</option>`).join("")}</select>`;
       const cur = curve(dd.rider, dd.lap), cmp = curve(dd.cmp, dd.cmpLap);
       if (!cur || !cmp) return `<div class="card">Pas assez de tours pour cette sélection.</div>`;
       let h = `<div class="bar"><div class="ctl"><span>Coureur</span>${sel("ddr", RIDERS.filter((r) => st.vis.has(r.id)).map((r) => [r.id, r.name]), dd.rider)}<span>Tour</span>${sel("ddl", lapOpts(dd.rider), dd.lap)}<span>Secteur</span>${sel("dds", [["", "Tous les secteurs"], ...ORDER.map((id) => [String(id), secName(S[id])])], dd.sector || "")}</div>
-        <div class="ctl"><span>Comparer à</span>${sel("ddc", RIDERS.map((r) => [r.id, r.name]), dd.cmp)}${sel("ddcl", lapOpts(dd.cmp), dd.cmpLap)}</div>
+        <div class="ctl"><span>Comparer à</span>${sel("ddc", RIDERS.filter((r) => st.vis.has(r.id)).map((r) => [r.id, r.name]), dd.cmp)}${sel("ddcl", lapOpts(dd.cmp), dd.cmpLap)}</div>
         <div class="ctl"><span>Carte</span><div class="seg">${[["delta", "Gain / perte"], ["speed", "Vitesse"], ["type", "Type"]].map(([k, l]) => `<button class="${dd.mode === k ? "on" : ""}" data-act="mode" data-mode="${k}">${l}</button>`).join("")}</div></div></div>`;
       const bands = ORDER.map((sid) => ({ x0: S[sid].start_m, x1: S[sid].end_m, color: CAT[catOf(S[sid])], label: String(sid), sel: dd.sector === sid }));
       const gv = GRID.map((_, i) => cur.t[i] - cmp.t[i]), gm = Math.max(1, ...gv.filter(isFinite).map(Math.abs)) * 1.15, xt = [0, 500, 1000, 1500, 2000].filter((x) => x <= L_M);
@@ -697,7 +737,7 @@ table.edit input[type=text],table.edit input[type=number],table.edit select{padd
         const s = S[dd.sector], vv = (rr, l) => (RES[rr][l] && RES[rr][l][s.id] ? RES[rr][l][s.id].duration_s : null), mxL = Math.max(...V.map((rr) => LAPS[rr].length)), laps1 = Array.from({ length: mxL }, (_, i) => i + 1), allv = V.flatMap((rr) => LAPS[rr].map((l) => vv(rr, l.lap)).filter((x) => x != null));
         const evo = U.lineChart({ series: V.map((rr) => ({ color: COL[rr], dash: R[rr].group !== mainGroup ? "5 4" : null, markers: true, pts: LAPS[rr].map((l) => [l.lap, vv(rr, l.lap)]), hollow: (x) => st.skip1 && x === 1, click: (x) => ({ rider: rr, lap: String(x), sector: s.id }) })), xmin: .6, xmax: mxL + .4, ymin: Math.floor(Math.min(...allv) - 1), ymax: Math.ceil(Math.max(...allv) + 1), xticks: laps1, xfmt: (v) => "T" + v, yfmt: (v) => v + " s", xs: laps1, tip: (x) => `<b>${esc(secName(s))} · tour ${x}</b>` + V.filter((rr) => vv(rr, x) != null).map((rr) => `<br><span style="color:${COL[rr]}">●</span> ${esc(R[rr].name)} ${vv(rr, x).toFixed(1)} s`).join(""), ylabel: "temps du secteur", h: 230 });
         const lapN = /^\d+$/.test(String(dd.lap)) ? +dd.lap : null, one = lapN && RES[dd.rider][lapN] && RES[dd.rider][lapN][s.id];
-        const info = one ? `<p><b>${esc(R[dd.rider].name)}, tour ${lapN}</b> : ${one.duration_s.toFixed(1)} s · ${one.avg_speed_kmh.toFixed(1)} km/h · incertitude estimée ± ${one.unc_s.toFixed(1)} s · écart latéral max ${one.lateral_max_m.toFixed(1)} m · ${one.confidence === "ok" ? "confiance correcte" : '<span class="flag">' + esc(one.confidence) + "</span>"}</p>` : `<p class="note">Choisissez un tour précis pour voir vitesse, incertitude et écart latéral.</p>`;
+        const info = one ? `<p><b>${esc(R[dd.rider].name)}, tour ${lapN}</b> : ${one.duration_s.toFixed(1)} s · ${one.avg_speed_kmh.toFixed(1)} km/h${one.power_avg_w != null ? " · " + Math.round(one.power_avg_w) + " W moy. (pic " + one.power_peak_w + " W)" : ""} · incertitude estimée ± ${one.unc_s.toFixed(1)} s · écart latéral max ${one.lateral_max_m.toFixed(1)} m · ${one.confidence === "ok" ? "confiance correcte" : '<span class="flag">' + esc(one.confidence) + "</span>"}</p>` : `<p class="note">Choisissez un tour précis pour voir vitesse, incertitude et écart latéral.</p>`;
         secCard = `<div class="card" style="margin-top:12px"><h2>${esc(secName(s))} <span class="note">· ${s.ref_time_local ? "entrée dans le tour de référence à " + s.ref_time_local + " (heure locale)" : ""}</span></h2>${info}<div style="max-width:760px">${evo}</div><div class="legend">${V.map((rr) => `<span><i style="background:${COL[rr]}"></i>${esc(R[rr].name)}</span>`).join("")}</div></div>`;
       }
       return h + secCard + matrix;
@@ -748,6 +788,16 @@ table.edit input[type=text],table.edit input[type=number],table.edit select{padd
 
   /* ---------- bibliothèque de circuits ---------- */
   const persisted = () => S.lib.filter((c) => !c._builtin);
+  // un circuit déjà enregistré sous le même nom ET la même version ne peut pas être écrasé par un contenu différent (#16) : il faut changer le nom ou la version
+  const circSig = (c) => JSON.stringify([c.hash, c.name, c.sectors.map((s) => [s.start_m, s.end_m, s.category, s.sub || "", s.label || ""]), c.start ? [c.start.s_m, !!c.start.off_circuit, c.start.x, c.start.y, c.start.time_utc || null] : null]);
+  function commitCircuit(d) {
+    const c = d.circuit; if (!c) return false;
+    const old = S.lib.find((x) => x.id === c.id && x.version === c.version);
+    if (old && !old._builtin && circSig(old) !== circSig(c)) { d.error = "Un circuit « " + old.name + " » v" + old.version + " existe déjà avec un contenu différent. Changez le nom (ou la version) pour enregistrer vos modifications : les analyses faites avec l'ancien modèle restent valables."; return false; }
+    if (old && old._builtin && circSig(old) !== circSig(c)) { d.error = "« " + old.name + " » est un exemple fourni : changez le nom pour enregistrer vos modifications."; return false; }
+    addToLib(c); const id = c.id + "@" + c.version; if (S.race.circuitId !== id) { S.race.circuitId = id; S.results = null; S.resultsEl = null; }   // le nouveau modèle devient le circuit par défaut de l'étape Course
+    d.error = ""; return true;
+  }
   function addToLib(c, builtin) { const clean = E.stripMeta(c); if (builtin) clean._builtin = true; S.lib = S.lib.filter((x) => !(x.id === clean.id && x.version === clean.version)); S.lib.push(clean); if (!builtin) store.save(persisted()); }
 
   /* ---------- circuit : fichier de référence, ligne, secteurs ---------- */
@@ -769,7 +819,7 @@ table.edit input[type=text],table.edit input[type=number],table.edit select{padd
   function autoStartRaw() {
     const d = S.draft; if (!d.base || !d.track) return;
     const c = E.detectStart(d.base, d.track);
-    if (c.length) { const x = c[0]; d.start = { s_m: x.s_m, time_utc: Math.round(x.t_utc), source: "détecté" }; d.startText = U.hms(x.t_utc, d.tz); d.startNote = c.length > 1 ? c.length + " départs arrêtés trouvés : le premier est retenu." : ""; }
+    if (c.length) { const x = c[0]; d.start = { ...x, time_utc: Math.round(x.t_utc), source: "détecté" }; delete d.start.t_utc; d.startText = U.hms(x.t_utc, d.tz); d.startNote = c.length > 1 ? c.length + " départs arrêtés trouvés : le premier est retenu." : ""; }
     else { d.start = null; d.startText = ""; d.startNote = "Aucun départ arrêté détecté dans ce fichier : le départ sera supposé sur la ligne."; }
   }
   function applyStart() {
@@ -778,7 +828,7 @@ table.edit input[type=text],table.edit input[type=number],table.edit select{padd
     const hms = parseHMS(d.startText); if (hms === null) { d.error = "Horodatage illisible : utilisez hh:mm:ss (heure locale)."; return; }
     const day = Math.floor((d.track.t0 + d.tz * 60) / 86400) * 86400; let ep = day + hms - d.tz * 60; if (ep < d.track.t0 - 1) ep += 86400;
     const x = E.startAtTime(d.base, d.track, ep); if (!x) { d.error = "Cet horodatage est hors du fichier de référence."; return; }
-    d.start = { s_m: x.s_m, time_utc: Math.round(ep), source: "saisi" }; d.startNote = ""; refreshSectors();
+    d.start = { ...x, time_utc: Math.round(ep), source: "saisi" }; delete d.start.t_utc; d.startNote = ""; refreshSectors();
   }
   function rebuildBase() {
     const d = S.draft;
@@ -793,15 +843,15 @@ table.edit input[type=text],table.edit input[type=number],table.edit select{padd
     d.mode = "saved"; d.base = JSON.parse(JSON.stringify(c)); d.start = c.start || null; d.startText = c.start && c.start.time_utc ? U.hms(Date.parse(c.start.time_utc) / 1000, d.tz) : ""; d.name = c.name; d.version = c.version; d.fileName = (c.line && c.line.source_file) || ""; d.sectors = c.sectors.map((s) => ({ s: s.start_m, category: s.category, sub: s.sub, label: s.label })); refreshSectors(); render();
   }
   const meta = () => (S.draft.base && S.draft.base._meta) || null;
-  const SUBS = [["", "non qualifié"], ["sable", "sable"], ["escaliers", "escaliers"], ["gros D+", "gros D+"]];
-  const subOptions = (cur) => { const o = SUBS.slice(); if (cur && !o.some(([v]) => v === cur)) o.push([cur, cur]); return o.map(([v, l]) => `<option value="${esc(v)}" ${v === (cur || "") ? "selected" : ""}>${esc(l)}</option>`).join(""); };
+  const SUBS = { technique: [["", "non qualifié"], ["sable", "sable"], ["escaliers", "escaliers"], ["gros D+", "gros D+"]], roulant: [["", "non qualifié"], ["pavés", "pavés"]] };
+  const subOptions = (cur, cat) => { const o = (SUBS[cat] || SUBS.technique).slice(); if (cur && !o.some(([v]) => v === cur)) o.push([cur, cur]); return o.map(([v, l]) => `<option value="${esc(v)}" ${v === (cur || "") ? "selected" : ""}>${esc(l)}</option>`).join(""); };
   function setSectorField(i, f, v) {
     const d = S.draft, sec = d.sectors[i]; d.error = "";
     if (f === "s") { sec.s = Math.max(0, Math.round(+v || 0)); }
     else if (f === "time") { const m = meta(), hms = parseHMS(v); if (!m || hms === null) { d.error = "Horodatage illisible (hh:mm:ss, heure locale)."; return; }
       const localStart = m.t0 + d.tz * 60, day = Math.floor(localStart / 86400) * 86400; let ep = day + hms - d.tz * 60; if (ep < m.t0 + m.refStartT - 1) ep += 86400; const t = ep - m.t0;
       if (t < m.refStartT - 1 || t > m.refEndT + 1) { d.error = "Cet horodatage n'est pas dans le tour de référence (" + U.hms(m.refStartT + m.t0, d.tz) + " → " + U.hms(m.refEndT + m.t0, d.tz) + ")."; return; } sec.s = Math.round(m.sAtTime(t)); }
-    else { sec[f] = v; if (f === "category" && v !== "technique") sec.sub = ""; }
+    else { sec[f] = v; if (f === "category") sec.sub = ""; }
     refreshSectors();
   }
 
@@ -813,24 +863,24 @@ table.edit input[type=text],table.edit input[type=number],table.edit select{padd
     const MINX = Math.min(...px), MAXX = Math.max(...px), MINY = Math.min(...py), MAXY = Math.max(...py), W = 640, H = 560, pad = 24, k = Math.min((W - 2 * pad) / (MAXX - MINX || 1), (H - 2 * pad) / (MAXY - MINY || 1));
     const X = (x) => pad + (x - MINX) * k, Y = (y) => pad + (MAXY - y) * k; mapT = { k, pad, MINX, MAXY, W, H };
     let g = "";
-    if (S.bg) { const a = proj.inv(MINX, MINY), b = proj.inv(MAXX, MAXY); g += `<clipPath id="cclip"><rect width="${W}" height="${H}"/></clipPath><g clip-path="url(#cclip)">${U.tilesSVG((lat, lon) => { const p = proj.fwd(lat, lon); return [X(p[0]), Y(p[1])]; }, { minLat: a[0] - 0.0004, maxLat: b[0] + 0.0004, minLon: a[1] - 0.0006, maxLon: b[1] + 0.0006 })}</g>`; }
+    if (S.bg) { const mg = U.PAN_MARGIN * W / k, a = proj.inv(MINX - mg, MINY - mg), b = proj.inv(MAXX + mg, MAXY + mg); g += `<clipPath id="cclip"><rect x="${-U.PAN_MARGIN * W}" y="${-U.PAN_MARGIN * W}" width="${W * (1 + 2 * U.PAN_MARGIN)}" height="${H + 2 * U.PAN_MARGIN * W}"/></clipPath><g clip-path="url(#cclip)">${U.tilesSVG((lat, lon) => { const p = proj.fwd(lat, lon); return [X(p[0]), Y(p[1])]; }, { minLat: a[0] - 0.0004, maxLat: b[0] + 0.0004, minLon: a[1] - 0.0006, maxLon: b[1] + 0.0006 })}</g>`; }
     if (tr) { let pts = ""; for (let i = 0; i < tr.n; i += 2) pts += X(tr.x[i]).toFixed(1) + "," + Y(tr.y[i]).toFixed(1) + " "; g += `<polyline points="${pts}" fill="none" stroke="#868e96" stroke-width="1.5" opacity=".6" ${d.clickMode === "line" ? 'style="cursor:crosshair"' : ""}/>`; }
     if (c) {
       c.sectors.forEach((s) => { let pts = ""; for (let i = s.start_m; i <= Math.min(s.end_m, ref.length - 1); i += 2) pts += X(ref[i][0]).toFixed(1) + "," + Y(ref[i][1]).toFixed(1) + " "; g += `<polyline points="${pts}" fill="none" stroke="${U.CAT[U.catOf(s)]}" data-col="${U.CAT[U.catOf(s)]}" data-sid="${s.id}" stroke-width="6" stroke-linecap="butt" data-tip="${esc("S" + s.id + " · " + (s.label || s.sub || s.category) + " · " + s.length_m + " m")}"/>`; });
       c.sectors.forEach((s) => { const p = ref[Math.min(Math.round((s.start_m + s.end_m) / 2), ref.length - 1)]; g += `<circle data-sid="${s.id}" cx="${X(p[0])}" cy="${Y(p[1])}" r="9" fill="var(--card)" stroke="var(--ink)" stroke-width="1.5"/><text x="${X(p[0])}" y="${Y(p[1]) + 4}" text-anchor="middle" style="fill:var(--ink);font-weight:700;font-size:10px">${s.id}</text>`; });
       const p0 = ref[0], p1 = ref[Math.min(6, ref.length - 1)], ang = Math.atan2(-(p1[1] - p0[1]), p1[0] - p0[0]);
       g += `<g transform="translate(${X(p0[0])},${Y(p0[1])}) rotate(${ang * 180 / Math.PI})"><line x1="0" y1="-15" x2="0" y2="15" stroke="#c2255c" stroke-width="3.5"/><polygon points="16,0 5,-7 5,7" fill="#c2255c"/></g><text x="${X(p0[0]) + 8}" y="${Y(p0[1]) + 30}" style="fill:#c2255c;font-weight:700">arrivée</text>`;
-      if (d.start && isFinite(d.start.s_m) && d.start.s_m < ref.length) { const q = ref[d.start.s_m]; g += `<g data-tip="${esc("Départ à " + d.start.s_m + " m après la ligne (" + (d.start.source || "") + ")")}"><circle cx="${X(q[0])}" cy="${Y(q[1])}" r="8" fill="#2f9e44" stroke="#fff" stroke-width="2"/><path d="M${X(q[0]) - 3},${Y(q[1]) + 4} V${Y(q[1]) - 5} L${X(q[0]) + 5},${Y(q[1]) - 2} L${X(q[0]) - 3},${Y(q[1]) + 1}" fill="#fff"/></g><text x="${X(q[0]) + 12}" y="${Y(q[1]) + 4}" style="fill:#2f9e44;font-weight:700;paint-order:stroke;stroke:#fff;stroke-width:3px">départ${d.start.source === "détecté" ? " (suggéré)" : ""}</text>`; }
+      if (d.start && isFinite(d.start.s_m) && d.start.s_m < ref.length) { const q = d.start.off_circuit && isFinite(d.start.x) ? [d.start.x, d.start.y] : ref[d.start.s_m], jn = ref[d.start.s_m]; if (d.start.off_circuit) g += `<line x1="${X(q[0])}" y1="${Y(q[1])}" x2="${X(jn[0])}" y2="${Y(jn[1])}" stroke="#2f9e44" stroke-width="2" stroke-dasharray="5 4"/>`; g += `<g data-tip="${esc((d.start.off_circuit ? "Départ hors circuit (rejoint le circuit à " + d.start.s_m + " m après la ligne, approche ≈ " + (d.start.approach_m || 0) + " m)" : "Départ à " + d.start.s_m + " m après la ligne") + " (" + (d.start.source || "") + ")")}"><circle cx="${X(q[0])}" cy="${Y(q[1])}" r="8" fill="#2f9e44" stroke="#fff" stroke-width="2"/><path d="M${X(q[0]) - 3},${Y(q[1]) + 4} V${Y(q[1]) - 5} L${X(q[0]) + 5},${Y(q[1]) - 2} L${X(q[0]) - 3},${Y(q[1]) + 1}" fill="#fff"/></g><text x="${X(q[0]) + 12}" y="${Y(q[1]) + 4}" style="fill:#2f9e44;font-weight:700;paint-order:stroke;stroke:#fff;stroke-width:3px">départ${d.start.source === "détecté" ? " (suggéré)" : ""}</text>`; }
     }
     if (S.bg) g += `<text x="${W - 6}" y="${H - 6}" text-anchor="end" style="font-size:10px">${U.baseAttr()}</text>`;
-    const banner = d.clickMode === "line" ? "Cliquez sur la trace grise à l'endroit de la ligne d'arrivée" : d.clickMode === "sector" ? "Cliquez sur le circuit pour ajouter une limite de secteur" : d.clickMode === "start" ? "Cliquez sur le circuit à l'endroit du départ (grille)" : "";
+    const banner = d.clickMode === "line" ? "Cliquez sur la trace grise à l'endroit de la ligne d'arrivée" : d.clickMode === "sector" ? "Cliquez sur le circuit pour ajouter une limite de secteur" : d.clickMode === "start" ? "Cliquez sur la trace à l'endroit du départ (grille), sur le circuit ou en dehors" : "";
     return `${banner ? `<div class="banner">${banner} <button class="btn" data-act="cancel-click">Annuler</button></div>` : ""}<div class="mapwrap">${U.zoomCtl}<svg id="cmap" viewBox="0 0 ${W} ${H}" style="${d.clickMode ? "cursor:crosshair" : ""}">${g}</svg></div><div class="legend">${["roulant", "technique", "sable"].map((x) => `<span><i style="background:${U.CAT[x]}"></i>${x}</span>`).join("")}<label class="chk"><input type="checkbox" data-act="bg" ${S.bg ? "checked" : ""}> fond de carte (internet)</label>${U.baseSelect()}</div>`;
   }
   function mapClick(e) {
     const d = S.draft; if (!d.clickMode || !mapT) return; const svg = $("#cmap"), r = svg.getBoundingClientRect();
     const vb = svg.viewBox.baseVal, sx = vb.x + (e.clientX - r.left) / r.width * vb.width, sy = vb.y + (e.clientY - r.top) / r.height * vb.height, x = (sx - mapT.pad) / mapT.k + mapT.MINX, y = mapT.MAXY - (sy - mapT.pad) / mapT.k;
     if (d.clickMode === "line" && d.track) { const tr = d.track; let b = 0, bd = Infinity; for (let i = 0; i < tr.n; i++) { const q = Math.hypot(tr.x[i] - x, tr.y[i] - y); if (q < bd) { bd = q; b = i; } } d.lineText = U.hms(tr.t0 + tr.t[b], d.tz); d.clickMode = null; applyLine(); }
-    else if (d.clickMode === "start" && (d.circuit || d.base)) { const ref = (d.circuit || d.base).ref.xy; let b = 0, bd = Infinity; for (let i = 0; i < ref.length; i++) { const q = Math.hypot(ref[i][0] - x, ref[i][1] - y); if (q < bd) { bd = q; b = i; } } d.start = { s_m: b, source: "placé" }; d.startText = ""; d.startNote = ""; d.clickMode = null; refreshSectors(); }
+    else if (d.clickMode === "start" && (d.circuit || d.base)) { const sp = E.startFromClick(d.circuit || d.base, d.track, x, y); d.start = { ...sp, source: "placé" }; d.startText = ""; d.startNote = ""; d.clickMode = null; refreshSectors(); }
     else if (d.clickMode === "sector" && d.circuit) { const ref = d.circuit.ref.xy; let b = 0, bd = Infinity; for (let i = 0; i < ref.length; i++) { const q = Math.hypot(ref[i][0] - x, ref[i][1] - y); if (q < bd) { bd = q; b = i; } } d.sectors.push({ s: b, category: "technique", sub: "", label: "" }); d.clickMode = null; refreshSectors(); }
     render();
   }
@@ -858,8 +908,8 @@ table.edit input[type=text],table.edit input[type=number],table.edit select{padd
     if (d.base) h += `<div class="card"><h2>2b · Ligne de départ <span class="note">· si elle n'est pas sur la ligne d'arrivée</span></h2>
         <p class="hint">Le départ est rarement sur la ligne d'arrivée. Une position est suggérée d'après le GPX de référence (arrêt de quelques secondes puis accélération). Vous pouvez la déplacer en cliquant sur le plan (le fond satellite aide) ou saisir l'heure à laquelle le coureur démarre.</p>
         <div class="ctl"><span>Heure locale du départ</span><input type="text" id="startTxt" placeholder="hh:mm:ss" value="${esc(d.startText || "")}" size="9" ${tr ? "" : "disabled"}>${tr ? `<button class="btn" data-act="detect-start" title="Relancer la suggestion automatique">Détecter</button>` : ""}<button class="btn" data-act="pick-start">Placer sur la carte</button>${d.start ? `<button class="btn" data-act="clear-start" title="Le départ est alors supposé sur la ligne ou détecté sur les coureurs">Retirer</button>` : ""}</div>
-        ${d.start ? `<p class="note">Départ à <b>${d.start.s_m} m</b> après la ligne (${esc(d.start.source || "circuit")}) · le tour de départ fait ≈ ${(d.base.length_m || 0) - d.start.s_m} m${d.base.length_m - d.start.s_m < 100 ? " (trop court : pas de tour de départ)" : ""}.</p>` : ""}${d.startNote ? `<p class="note">${esc(d.startNote)}</p>` : ""}</div>`;
-    h += `</div><div class="stack"><div class="card"><h2>Plan</h2>${circuitMap()}</div>`;
+        ${d.start ? (d.start.off_circuit ? `<p class="note">Départ <b>hors circuit</b> (${esc(d.start.source || "")}) : la trace rejoint le circuit à <b>${d.start.s_m} m</b> après la ligne, après ≈ ${d.start.approach_m || 0} m d'approche · le tour de départ fait ≈ ${(d.start.approach_m || 0) + (d.base.length_m || 0) - d.start.s_m} m.</p>` : `<p class="note">Départ à <b>${d.start.s_m} m</b> après la ligne (${esc(d.start.source || "circuit")}) · le tour de départ fait ≈ ${(d.base.length_m || 0) - d.start.s_m} m${d.base.length_m - d.start.s_m < 100 ? " (trop court : pas de tour de départ)" : ""}.</p>`) : ""}${d.startNote ? `<p class="note">${esc(d.startNote)}</p>` : ""}</div>`;
+    h += `</div><div class="stack"><div class="card sticky"><h2>Plan</h2>${circuitMap()}</div>`;
     if (d.prof && c) {
       const v = d.prof.v_kmh, bands = c.sectors.map((s) => ({ x0: s.start_m, x1: s.end_m, color: U.CAT[U.catOf(s)], label: String(s.id) })), xs = v.map((_, i) => i * 10 + 5);
       h += `<div class="card"><h2>Vitesse médiane le long du tour</h2><div class="hint">${d.prof.laps_used} tour(s) du fichier de référence · aide à repérer sable, épingles et chicanes (vitesse mini)</div>${U.lineChart({ series: [{ color: "#1b1f24", pts: v.map((y, i) => [i * 10 + 5, y]), w: 1.8 }], xmin: 0, xmax: c.length_m, ymin: 0, ymax: Math.ceil(Math.max(...v) / 5) * 5 + 2, bands, xfmt: (x) => x + " m", yfmt: (y) => y + "", xs, ylabel: "km/h", tip: (x) => `<b>${x} m</b> · ${v[(x - 5) / 10].toFixed(1)} km/h`, h: 230 })}</div>`;
@@ -869,11 +919,11 @@ table.edit input[type=text],table.edit input[type=number],table.edit select{padd
       const lat = m ? `${U.hms(m.refStartT + m.t0, d.tz)} → ${U.hms(m.refEndT + m.t0, d.tz)}` : "";
       h += `<div class="grid" style="grid-template-columns:minmax(0,2.3fr) minmax(280px,1fr);margin-top:12px;align-items:start"><div class="card"><h2>3 · Secteurs <span class="note">· ${c.length_m} m · ${c.sectors.length} secteur(s)</span></h2>
         <p class="hint">Le premier secteur commence à la ligne. Ajoutez des limites par position, par horodatage${m ? ` (dans le tour de référence : ${lat})` : ""} ou en cliquant sur la carte.</p>
-        <div class="scroll"><table class="edit"><thead><tr><th>N°</th><th>Début (m)</th><th>Heure locale</th><th>Catégorie</th><th>Sous-cat.</th><th>Libellé</th><th>Long.</th><th></th></tr></thead><tbody>
+        <div class="scroll"><table class="edit"><thead><tr><th>N°</th><th>Début (m)</th><th>Heure locale</th><th>Catégorie</th><th>Sous-cat.</th><th>Surnom</th><th>Long.</th><th></th></tr></thead><tbody>
         ${c.sectors.map((s, i) => `<tr data-sr="${s.id}"><td>${s.id}</td><td>${i === 0 ? "0 (ligne)" : `<input type="number" data-i="${i}" data-f="s" value="${s.start_m}" min="1" max="${c.length_m - 5}" style="width:72px">`}</td><td>${i === 0 ? (m ? U.hms(m.refStartT + m.t0, d.tz) : "") : `<input type="text" data-i="${i}" data-f="time" value="${m ? U.hms(m.timeAtS(s.start_m) + m.t0, d.tz) : ""}" size="9" ${m ? "" : "disabled"}>`}</td>
-          <td><select data-i="${i}" data-f="category"><option ${s.category === "roulant" ? "selected" : ""}>roulant</option><option ${s.category === "technique" ? "selected" : ""}>technique</option></select></td><td>${s.category === "technique" ? `<select data-i="${i}" data-f="sub">${subOptions(s.sub)}</select>` : `<span class="note">–</span>`}</td><td><input type="text" data-i="${i}" data-f="label" value="${esc(s.label)}" size="9"></td><td>${s.length_m} m</td><td>${i ? `<button class="btn" data-act="del-sector" data-i="${i}" title="Supprimer la limite">✕</button>` : ""}</td></tr>`).join("")}</tbody></table></div>
+          <td><select data-i="${i}" data-f="category"><option ${s.category === "roulant" ? "selected" : ""}>roulant</option><option ${s.category === "technique" ? "selected" : ""}>technique</option></select></td><td><select data-i="${i}" data-f="sub">${subOptions(s.sub, s.category)}</select></td><td><input type="text" data-i="${i}" data-f="label" value="${esc(s.label)}" maxlength="50" size="22" placeholder="ex. épingle du bois"></td><td>${s.length_m} m</td><td>${i ? `<button class="btn" data-act="del-sector" data-i="${i}" title="Supprimer la limite">✕</button>` : ""}</td></tr>`).join("")}</tbody></table></div>
         <div class="ctl" style="margin-top:8px"><button class="btn" data-act="add-sector">+ Limite</button><button class="btn" data-act="pick-sector">+ Limite (clic carte)</button>${tr ? `<button class="btn" data-act="suggest" title="Règles déterministes : lent ou sinueux = technique">Suggérer des secteurs</button>` : ""}<button class="btn" data-act="reset-sectors">Un seul secteur</button></div>
-        <p class="note">La sous-catégorie « sable » est comptée à part dans les totaux.</p></div>
+        <p class="note">Les sous-catégories (sable, escaliers, pavés…) restent comprises dans les totaux roulant / technique ; elles sont détaillées en « dont … ».</p></div>
         <div class="card"><h2>4 · Enregistrer</h2><div class="ctl"><span>Nom</span><input type="text" id="cName" value="${esc(d.name)}" size="20"><span>Version</span><input type="text" id="cVer" value="${esc(d.version)}" size="5"></div>
         <div class="ctl" style="margin-top:8px"><button class="btn primary" data-act="save-circuit">Enregistrer dans ce navigateur</button><button class="btn" data-act="dl-circuit">Télécharger circuit.json</button><button class="btn" data-act="go-race">Étape suivante : Course →</button></div>
         <p class="note" title="Empreinte du circuit : ${esc(c.hash)}">${d.msg ? `<b>${esc(d.msg)}</b> ` : ""}Les résultats indiquent la version du circuit utilisée (v${esc(d.version)}).</p></div></div>`;
@@ -926,9 +976,10 @@ table.edit input[type=text],table.edit input[type=number],table.edit select{padd
   let pressing = false, pending = false;
   document.addEventListener("pointerdown", () => (pressing = true), true);
   document.addEventListener("pointerup", () => { pressing = false; if (pending) setTimeout(() => pending && render(), 0); }, true);
+  document.addEventListener("change", (e) => { if (e.target && e.target.tagName === "SELECT") pressing = false; }, true);   // la liste déroulante native avale le pointerup : sans ça le rendu restait en attente
   const softRender = () => { if (pressing) pending = true; else render(); };   // évite de remplacer le bouton cliqué avant la fin du clic
   function render() {
-    pending = false; const y = scrollY, tabs = [["circuit", "1 · Circuit"], ["race", "2 · Course"], ["results", "3 · Résultats"]];
+    pending = false; hlId = null; const y = scrollY, tabs = [["circuit", "1 · Circuit"], ["race", "2 · Course"], ["results", "3 · Résultats"]];
     $("#tabs").innerHTML = tabs.map(([k, l]) => `<button class="tab ${S.tab === k ? "on" : ""}" data-act="tab" data-tab="${k}">${l}</button>`).join("");
     const v = $("#view"); let out;
     try { out = S.tab === "circuit" ? viewCircuit() : S.tab === "race" ? viewRace() : viewResults(); } catch (err) { console.error(err); out = fatalHTML(err); }
@@ -975,9 +1026,9 @@ table.edit input[type=text],table.edit input[type=number],table.edit select{padd
       case "del-sector": d.sectors.splice(+t.dataset.i, 1); refreshSectors(); render(); break;
       case "reset-sectors": d.sectors = [{ s: 0, category: "roulant", sub: "", label: "" }]; refreshSectors(); render(); break;
       case "suggest": if (d.base && d.track && (d.sectors.length < 2 || confirm("Remplacer les secteurs actuels par la suggestion ?"))) { d.sectors = E.suggestSectors(d.base, [d.track]).map((s, i) => ({ ...s, s: i === 0 ? 0 : s.s, label: "" })); refreshSectors(); render(); } break;
-      case "save-circuit": if (d.circuit) { addToLib(d.circuit); S.race.circuitId = d.circuit.id + "@" + d.circuit.version; d.msg = "✓ « " + d.circuit.name + " » v" + d.circuit.version + " enregistré dans ce navigateur à " + new Date().toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit" }) + " : il est disponible à l'étape Course."; render(); } break;
+      case "save-circuit": if (d.circuit) { if (!commitCircuit(d)) { render(); break; } d.msg = "✓ « " + d.circuit.name + " » v" + d.circuit.version + " enregistré dans ce navigateur à " + new Date().toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit" }) + " : il est disponible à l'étape Course."; render(); } break;
       case "dl-circuit": if (d.circuit) download(d.circuit.id + ".circuit.json", JSON.stringify(E.stripMeta(d.circuit))); break;
-      case "go-race": if (d.circuit) { addToLib(d.circuit); S.race.circuitId = d.circuit.id + "@" + d.circuit.version; } S.tab = "race"; render(); break;
+      case "go-race": if (d.circuit && !commitCircuit(d)) { render(); break; } S.tab = "race"; render(); break;
       case "rm-file": S.race.files.splice(+t.dataset.i, 1); S.results = null; S.resultsEl = null; render(); break;
       case "run": runRace(); break; case "go-results": S.tab = "results"; render(); break;
       case "dl-share": {

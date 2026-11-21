@@ -60,6 +60,13 @@ const ok = (c, m) => { console.log((c ? "OK   " : "FAIL ") + m); if (!c) process
   ok(maxd < 1, "durées de tour = POC Python à moins de 1 s (écart max " + maxd.toFixed(2) + " s)");
   await p.click('[data-tab="sectors"]'); await p.waitForSelector("table"); await p.click('[data-act="go"]'); await p.waitForSelector(".mapwrap");
   await p.screenshot({ path: OUT + "e2e_deep.png", fullPage: true });
+  // #17 : un coureur masqué disparaît de tout le deep dive (listes « Coureur » et « Comparer à », titres, graphiques)
+    const dd0 = await p.$eval("#ddr", (s) => s.value), ddc0 = await p.$eval("#ddc", (s) => s.value);
+  await p.click('[data-act="rider"][data-rider="' + ddc0 + '"]');   // on masque le coureur « comparé »
+  const optsC = await p.$$eval("#ddc option", (o) => o.map((x) => x.value)), optsR = await p.$$eval("#ddr option", (o) => o.map((x) => x.value)), cmpNow = await p.$eval("#ddc", (s) => s.value);
+  ok(!optsC.includes(ddc0) && !optsR.includes(ddc0) && cmpNow !== ddc0, "#17 coureur masqué absent des deux listes et plus comparé (" + optsC.length + " restants)");
+  const hid = await p.$eval('[data-act="rider"][data-rider="' + ddc0 + '"]', (c) => c.textContent.trim().split(" ")[0]);
+  const allH2 = await p.$$eval("#view h2", (h) => h.map((x) => x.textContent).join(" | ")); ok(!allH2.includes(hid), "#17 le nom du coureur masqué n'apparaît plus dans les titres des blocs (" + hid + ")");
   ok(errs.length === 0, "aucune erreur console" + (errs.length ? " : " + errs.join(" ; ") : ""));
   await b.close();
 })();

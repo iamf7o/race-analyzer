@@ -30,7 +30,8 @@
       const body = m[3] || ""; const ts = (/<time>\s*([^<\s]+)\s*<\/time>/.exec(body) || [])[1];
       const t = ts ? Date.parse(ts) / 1000 : NaN; if (!isFinite(t)) { noTime++; continue; }
       const ele = parseFloat((/<ele>\s*([^<\s]+)\s*<\/ele>/.exec(body) || [])[1]);
-      pts.push({ t, lat, lon, ele: isFinite(ele) ? ele : null });
+      const pw = parseFloat((/<(?:\w+:)?(?:power|PowerInWatts|watts)>\s*([^<\s]+)\s*<\/(?:\w+:)?(?:power|PowerInWatts|watts)>/i.exec(body) || [])[1]);
+      pts.push({ t, lat, lon, ele: isFinite(ele) ? ele : null, power: isFinite(pw) && pw >= 0 && pw < 3000 ? pw : null });
     }
     if (noTime) warnings.push(noTime + " point(s) sans horodatage ignoré(s)");
     if (noCoord) warnings.push(noCoord + " point(s) à coordonnées invalides ignoré(s)");
@@ -45,21 +46,21 @@
 
   /* ---------- trace préparée + qualité ---------- */
   function prepareTrack(points, proj) {
-    const tr = { t: [], x: [], y: [], lat: [], lon: [], ele: [], t0: null, dropped: 0 }; let last = -Infinity;
+    const tr = { t: [], x: [], y: [], lat: [], lon: [], ele: [], pw: [], t0: null, dropped: 0 }; let last = -Infinity;
     for (const p of points) {
       if (!(p.t > last)) { tr.dropped++; continue; }
       last = p.t; if (tr.t0 === null) tr.t0 = p.t;
       const xy = proj.fwd(p.lat, p.lon);
-      tr.t.push(p.t - tr.t0); tr.x.push(xy[0]); tr.y.push(xy[1]); tr.lat.push(p.lat); tr.lon.push(p.lon); tr.ele.push(p.ele);
+      tr.t.push(p.t - tr.t0); tr.x.push(xy[0]); tr.y.push(xy[1]); tr.lat.push(p.lat); tr.lon.push(p.lon); tr.ele.push(p.ele); tr.pw.push(p.power == null ? null : p.power);
     }
-    tr.n = tr.t.length;
+    tr.n = tr.t.length; { const pv = tr.pw.filter((x) => x !== null); tr.has_power = tr.n > 0 && pv.length >= 0.5 * tr.n && pv.some((x) => x > 0); }
     const dts = [], v = [new Array(1).fill(0)[0]]; let gaps = 0, outliers = 0, stationary = 0, vmax = 0, dist = 0;
     for (let i = 1; i < tr.n; i++) {
       const dt = tr.t[i] - tr.t[i - 1], d = Math.hypot(tr.x[i] - tr.x[i - 1], tr.y[i] - tr.y[i - 1]); dts.push(dt); dist += d;
       if (dt > 5) gaps++; if (d < 0.05) stationary++; const sp = d / dt; if (sp > vmax) vmax = sp; if (sp > 25) outliers++;
     }
     tr.quality = { point_count: tr.n, duration_s: tr.n ? tr.t[tr.n - 1] : 0, distance_m: dist, median_interval_s: median(dts), gaps_gt5s: gaps, non_monotonic_dropped: tr.dropped,
-      stationary_points: stationary, vmax_kmh: vmax * 3.6, speed_outliers: outliers, start_utc: tr.t0 };
+      stationary_points: stationary, vmax_kmh: vmax * 3.6, speed_outliers: outliers, start_utc: tr.t0, has_power: tr.has_power };
     return tr;
   }
   const posAt = (tr, t) => { const j = bisectLeft(tr.t, t); if (j <= 0) return [tr.x[0], tr.y[0]]; if (j >= tr.n) return [tr.x[tr.n - 1], tr.y[tr.n - 1]]; const f = (t - tr.t[j - 1]) / (tr.t[j] - tr.t[j - 1]); return [tr.x[j - 1] + f * (tr.x[j] - tr.x[j - 1]), tr.y[j - 1] + f * (tr.y[j] - tr.y[j - 1])]; };
@@ -201,6 +202,14 @@
   /* ---------- départ, coup de feu, fin de course ---------- */
   const cdiff = (a, b, L) => { let d = (a - b) % L; if (d > L / 2) d -= L; if (d < -L / 2) d += L; return d; };
   // départs arrêtés : >= 15 s quasi immobile puis mise en mouvement. t = instant de la mise en mouvement (secondes relatives à tr.t0), s = abscisse (m) modulo L
+  // point de départ pour l'indice i de la trace : sur le circuit (abscisse issue du suivi) ou HORS circuit (ex. portion d'accès jamais reparcourue) :
+  // dans ce cas on garde la position réelle (x, y) et on prend comme abscisse le point où la trace rejoint le circuit
+  function startPoint(tr, m, L, i, P) {
+    if (m.lat[i] <= P.accept_lateral_m) return { s_m: Math.round(pmod(m.su[i], L)) };
+    let j = i; while (j < tr.n - 1 && m.lat[j] > P.flag_lateral_m) j++;
+    let ap = 0; for (let q = i + 1; q <= j; q++) ap += Math.hypot(tr.x[q] - tr.x[q - 1], tr.y[q] - tr.y[q - 1]);
+    return { s_m: Math.round(pmod(m.su[j], L)), off_circuit: true, x: Math.round(tr.x[i] * 10) / 10, y: Math.round(tr.y[i] * 10) / 10, approach_m: Math.round(ap) };
+  }
   function standingStarts(tr, m, L, P) {
     const n = tr.n, sp = new Float64Array(n), out = [], tmax = tr.t[0] + ((P && P.start_search_min) || 40) * 60;
     for (let i = 1; i < n; i++) { const dt = tr.t[i] - tr.t[i - 1]; sp[i] = dt > 0 ? Math.hypot(tr.x[i] - tr.x[i - 1], tr.y[i] - tr.y[i - 1]) / dt : 0; }
@@ -210,13 +219,13 @@
       let go = -1; for (let q = i; q <= i + 10 && q < n; q++) if (sp[q] > 1.5) { go = q; break; }
       if (go < 0) continue; let fast = false; for (let q = go; q <= go + 8 && q < n; q++) if (sp[q] > 4) { fast = true; break; }
       if (!fast) continue;
-      out.push({ t: tr.t[go - 1], s: pmod(m.su[go - 1], L), i: go - 1 }); i = go + 60;
+      const sp0 = startPoint(tr, m, L, go - 1, { ...DEFAULTS, ...(P || {}) }); out.push({ t: tr.t[go - 1], s: sp0.s_m, i: go - 1, x: tr.x[go - 1], y: tr.y[go - 1], off: !!sp0.off_circuit, sp: sp0 }); i = go + 60;
     }
     return out;
   }
   // consensus : l'instant partagé par le plus de coureurs (± win s) ; position = médiane circulaire
   function consensus(lists, L, win, near) {
-    const flat = []; lists.forEach((arr, r) => arr.forEach((x) => { if (!near || Math.abs(cdiff(x.s, near, L)) < 60) flat.push({ t: x.t, s: x.s, r }); }));
+    const flat = []; lists.forEach((arr, r) => arr.forEach((x) => { const ok = near === null || near === undefined || (typeof near === "object" ? Math.hypot(x.x - near.x, x.y - near.y) < 60 : Math.abs(cdiff(x.s, near, L)) < 60); if (ok) flat.push({ t: x.t, s: x.s, r, off: x.off, x: x.x, y: x.y, sp: x.sp }); }));
     let best = null;
     for (const a of flat) {
       const mem = new Map(); for (const b of flat) if (Math.abs(b.t - a.t) <= win) { const c = mem.get(b.r); if (!c || Math.abs(b.t - a.t) < Math.abs(c.t - a.t)) mem.set(b.r, b); }
@@ -224,17 +233,30 @@
     }
     if (!best) return null;
     const s0 = best.arr[0].s, offs = best.arr.map((x) => cdiff(x.s, s0, L));
-    return { t: median(best.arr.map((x) => x.t)), s: pmod(s0 + median(offs), L), n: best.arr.length };
+    return { t: median(best.arr.map((x) => x.t)), s: pmod(s0 + median(offs), L), n: best.arr.length, off: best.arr[0].off, xy: best.arr[0].off ? [best.arr[0].x, best.arr[0].y] : null };
   }
   // pour la page Circuit : départs arrêtés détectés dans la trace de référence (t absolu UTC, s en m)
   function detectStart(circuit, tr, P) {
     P = { ...DEFAULTS, ...(P || {}) }; const ref = refArrays(circuit), m = matchTrack(tr, ref, P);
-    return standingStarts(tr, m, ref.L, P).map((x) => ({ t_utc: tr.t0 + x.t, s_m: Math.round(x.s) }));
+    return standingStarts(tr, m, ref.L, P).map((x) => ({ t_utc: tr.t0 + x.t, ...x.sp }));
   }
   function startAtTime(circuit, tr, tAbs, P) {
     P = { ...DEFAULTS, ...(P || {}) }; const ref = refArrays(circuit), m = matchTrack(tr, ref, P), t = tAbs - tr.t0;
     let b = 0, bd = Infinity; for (let i = 0; i < tr.n; i++) { const d = Math.abs(tr.t[i] - t); if (d < bd) { bd = d; b = i; } }
-    return bd > 30 ? null : { t_utc: tAbs, s_m: Math.round(pmod(m.su[b], ref.L)) };
+    return bd > 30 ? null : { t_utc: tAbs, ...startPoint(tr, m, ref.L, b, P) };
+  }
+  // départ désigné par un clic (x, y en m dans la projection du circuit) : on s'appuie sur la TRACE (suivi de progression) pour lever les ambiguïtés
+  // quand plusieurs passages du circuit sont proches, et on accepte un départ hors circuit tant que le clic est sur la trace (< 30 m)
+  function startFromClick(circuit, tr, x, y, P) {
+    P = { ...DEFAULTS, ...(P || {}) }; const ref = refArrays(circuit);
+    if (tr && tr.n) { let b = 0, bd = Infinity; for (let i = 0; i < tr.n; i++) { const d = Math.hypot(tr.x[i] - x, tr.y[i] - y); if (d < bd) { bd = d; b = i; } } if (bd < 30) return startPoint(tr, matchTrack(tr, ref, P), ref.L, b, P); }
+    let b = 0, bd = Infinity; for (let k = 0; k < ref.L; k++) { const d = Math.hypot(ref.X[k] - x, ref.Y[k] - y); if (d < bd) { bd = d; b = k; } } return { s_m: b };
+  }
+  // puissance moyenne et pic (W) entre deux instants (secondes relatives) : échantillons enregistrés, zéros inclus (arrêts de pédalage)
+  function powerStats(tr, ta, tb) {
+    if (!tr.has_power) return { avg: null, peak: null, n: 0 };
+    let s = 0, n = 0, mx = 0; for (let i = bisectLeft(tr.t, ta); i < tr.n && tr.t[i] < tb; i++) { const v = tr.pw[i]; if (v === null) continue; s += v; n++; if (v > mx) mx = v; }
+    return n ? { avg: Math.round(s / n * 10) / 10, peak: Math.round(mx), n } : { avg: null, peak: null, n: 0 };
   }
   function suAtTime(su, t, x) { const j = bisectLeft(t, x); if (j <= 0) return su[0]; if (j >= t.length) return su[t.length - 1]; const f = (x - t[j - 1]) / (t[j] - t[j - 1] || 1); return su[j - 1] + f * (su[j] - su[j - 1]); }
 
@@ -250,6 +272,7 @@
     const hhmmss = (e) => new Date((e + tz * 60) * 1000).toISOString().substr(11, 8);
     out.sectors.forEach((s) => { s.ref_time_local = s.ref_time_utc ? hhmmss(s.ref_time_utc) : ""; });
     const circStart = circuit.start && isFinite(circuit.start.s_m) ? circuit.start.s_m : null;
+    const circOff = circuit.start && circuit.start.off_circuit && isFinite(circuit.start.x) && isFinite(circuit.start.y) ? { x: circuit.start.x, y: circuit.start.y } : null;
 
     // 1) lecture, suivi et passages de ligne de chaque coureur
     const ctxs = [];
@@ -270,10 +293,10 @@
     const dayBase = ctxs.length ? Math.floor((ctxs[0].tr.t0 + tz * 60) / 86400) * 86400 - tz * 60 : 0;
     const catInfo = {};
     for (const c of cats) {
-      const mem = ctxs.filter((x) => x.cat && x.cat.id === c.id), info = { id: c.id, label: c.label, duration_min: c.duration_min, gun_utc: null, gun_local: "", gun_source: "non détecté", start_m: circStart, start_source: circStart !== null ? "circuit" : "non détecté", n_riders: mem.length };
+      const mem = ctxs.filter((x) => x.cat && x.cat.id === c.id), info = { id: c.id, label: c.label, duration_min: c.duration_min, gun_utc: null, gun_local: "", gun_source: "non détecté", start_m: circStart, start_source: circStart !== null ? "circuit" : "non détecté", start_off: circOff ? [circOff.x, circOff.y] : null, n_riders: mem.length };
       if (c.gun_local_s !== null && isFinite(c.gun_local_s)) { info.gun_utc = dayBase + c.gun_local_s; info.gun_source = "saisi"; }
-      const cs = mem.length ? consensus(mem.map((x) => x.cands), L, 25, circStart) : null;
-      if (cs) { if (info.gun_utc === null) { info.gun_utc = mem[0].tr.t0 + cs.t; info.gun_source = "détecté (" + cs.n + " coureur" + (cs.n > 1 ? "s" : "") + ")"; } if (circStart === null) { info.start_m = Math.round(cs.s); info.start_source = "détecté"; } }
+      const cs = mem.length ? consensus(mem.map((x) => x.cands), L, 25, circOff || circStart) : null;
+      if (cs) { if (info.gun_utc === null) { info.gun_utc = mem[0].tr.t0 + cs.t; info.gun_source = "détecté (" + cs.n + " coureur" + (cs.n > 1 ? "s" : "") + ")"; } if (circStart === null) { info.start_m = Math.round(cs.s); info.start_source = "détecté"; if (cs.off) info.start_off = cs.xy; } }
       if (info.gun_utc !== null) info.gun_local = hhmmss(info.gun_utc);
       catInfo[c.id] = info; out.categories.push(info);
     }
@@ -284,7 +307,8 @@
       let latmax = 0, np = 0; for (let i = bisectLeft(su, A); i < tr.n && su[i] <= B; i++) { np++; if (m.lat[i] > latmax) latmax = m.lat[i]; }
       const dur = tsb - tsa, len = sec.end_m - sec.start_m, unc = Math.SQRT2 * P.noise_m / (len / dur);
       let conf = "ok"; if (latmax > P.flag_lateral_m) conf = "à vérifier (écart latéral > " + P.flag_lateral_m + " m)"; else if (unc / dur > 0.15) conf = "peu fiable (secteur court)";
-      return { rider: ctx.r.id, lap: lapno, sector: sec.id, category: sec.category, start_s: tsa, end_s: tsb, duration_s: dur, length_m: len, avg_speed_kmh: len / dur * 3.6, lateral_max_m: latmax, n_points: np, unc_s: unc, confidence: conf };
+      const pwr = powerStats(tr, tsa, tsb);
+      return { rider: ctx.r.id, lap: lapno, sector: sec.id, category: sec.category, start_s: tsa, end_s: tsb, duration_s: dur, power_avg_w: pwr.avg, power_peak_w: pwr.peak, length_m: len, avg_speed_kmh: len / dur * 3.6, lateral_max_m: latmax, n_points: np, unc_s: unc, confidence: conf };
     };
     for (const ctx of ctxs) {
       const { r, rider, cat, tr, m, su, t } = ctx, ci = cat ? catInfo[cat.id] : null, gunKnown = ci && ci.gun_utc !== null;
@@ -294,7 +318,12 @@
         if (!C.length) { rider.status = "rejeté"; rider.warnings.push("Aucun passage de ligne après le coup de feu (" + ci.gun_local + ")."); continue; }
         // tour de départ : de la mise en route à la première ligne, si le départ n'est pas sur la ligne
         if (gunRel >= t[0] - 5 && ci.start_m !== null) {
-          const sg = suAtTime(su, t, gunRel), off = Math.abs(cdiff(pmod(sg, L), ci.start_m, L)), covered = C[0][0] * L - sg;
+          let sg, off, covered;
+          if (ci.start_off) {   // départ hors circuit : écart géographique à la grille ; distance = chemin réellement parcouru ; secteurs à partir du point de jonction
+            const gi = Math.max(0, Math.min(tr.n - 1, bisectLeft(t, gunRel))), ge = Math.max(gi, Math.min(tr.n - 1, bisectLeft(t, C[0][1])));
+            off = Math.hypot(tr.x[gi] - ci.start_off[0], tr.y[gi] - ci.start_off[1]); covered = 0; for (let q = gi + 1; q <= ge; q++) covered += Math.hypot(tr.x[q] - tr.x[q - 1], tr.y[q] - tr.y[q - 1]);
+            sg = (C[0][0] - 1) * L + ci.start_m;
+          } else { sg = suAtTime(su, t, gunRel); off = Math.abs(cdiff(pmod(sg, L), ci.start_m, L)); covered = C[0][0] * L - sg; }
           if (off > 60) rider.info.push("Pas sur la grille au coup de feu (écart " + Math.round(off) + " m) : tour de départ ignoré.");
           else if (covered >= 100) t0lap = { k: C[0][0] - 1, sg, covered };
         } else if (gunRel < t[0] - 5) rider.info.push("Le fichier commence après le coup de feu : tour de départ non analysé.");
@@ -309,12 +338,12 @@
       let latFlagged = 0, latFar = 0; for (let i = 0; i < tr.n; i++) if (m.lat[i] > P.accept_lateral_m) latFar++;
       for (let li = 0; li < C.length - 1; li++) {
         const [k, ta] = C[li], tb = C[li + 1][1], lapno = li + 1;
-        out.laps.push({ rider: r.id, lap: lapno, duration_s: tb - ta, start_s: ta, end_s: tb, abs_start: tr.t0 + ta, abs_end: tr.t0 + tb, start_local: hhmmss(tr.t0 + ta) });
+        out.laps.push({ rider: r.id, lap: lapno, duration_s: tb - ta, start_s: ta, end_s: tb, abs_start: tr.t0 + ta, abs_end: tr.t0 + tb, start_local: hhmmss(tr.t0 + ta), power_avg_w: powerStats(tr, ta, tb).avg });
         const grid = []; for (let g = 0; g <= L; g += P.grid_m) { const q = tAt(su, t, k * L + g); grid.push(q === null ? null : Math.round((q - ta) * 100) / 100); }
         (out.gaps[r.id] = out.gaps[r.id] || {})[lapno] = grid;
         for (const sec of sectors) { const sr = sectorRow(ctx, k, sec, lapno); if (sr) { if (sr.confidence.startsWith("à vérifier")) latFlagged++; out.results.push(sr); } }
       }
-      rider.laps_detected = C.length - 1; rider.finished = finished;
+      rider.laps_detected = C.length - 1; rider.finished = finished; rider.has_power = !!tr.has_power; if (tr.has_power) out.has_power = true;
       if (gunKnown) {
         rider.race_laps = rider.laps_detected + (t0lap ? 1 : 0);
         if (finished === true) rider.race_time_s = C[C.length - 1][1] - gunRel;
@@ -352,8 +381,8 @@
   /* ---------- exports ---------- */
   const q = (v) => { const s = String(v); return /[",\n;]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; };
   const toCSV = (rows, cols) => [cols.join(",")].concat(rows.map((r) => cols.map((c) => q(r[c] === undefined || r[c] === null ? "" : (typeof r[c] === "number" ? +r[c].toFixed(3) : r[c]))).join(","))).join("\n");
-  const lapsCSV = (D) => toCSV(D.laps, ["rider", "lap", "start_local", "duration_s", "abs_start", "abs_end"]);
-  const sectorsCSV = (D) => toCSV(D.results.map((r) => ({ ...r, sub: (D.sectors.find((s) => s.id === r.sector) || {}).sub })), ["rider", "lap", "sector", "category", "sub", "duration_s", "length_m", "avg_speed_kmh", "lateral_max_m", "unc_s", "confidence"]);
+  const lapsCSV = (D) => toCSV(D.laps, ["rider", "lap", "start_local", "duration_s", "power_avg_w", "abs_start", "abs_end"]);
+  const sectorsCSV = (D) => toCSV(D.results.map((r) => ({ ...r, sub: (D.sectors.find((s) => s.id === r.sector) || {}).sub })), ["rider", "lap", "sector", "category", "sub", "duration_s", "length_m", "avg_speed_kmh", "power_avg_w", "power_peak_w", "lateral_max_m", "unc_s", "confidence"]);
 
-  return { ENGINE_VERSION, SCHEMA_VERSION, DEFAULTS, parseGPX, makeProjection, prepareTrack, posAt, headingAt, findCrossings, buildCircuit, withSectors, stripMeta, matchTrack, speedProfile, curvatureProfile, suggestSectors, computeRace, detectStart, startAtTime, lapsCSV, sectorsCSV, median, mean, slug, refArrays };
+  return { ENGINE_VERSION, SCHEMA_VERSION, DEFAULTS, parseGPX, makeProjection, prepareTrack, posAt, headingAt, findCrossings, buildCircuit, withSectors, stripMeta, matchTrack, speedProfile, curvatureProfile, suggestSectors, computeRace, detectStart, startAtTime, startFromClick, lapsCSV, sectorsCSV, median, mean, slug, refArrays };
 });

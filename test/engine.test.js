@@ -8,10 +8,10 @@ for (let i = 0; i <= N; i++) { const th = (i / N) * 2 * Math.PI; pts.push([A * M
 const PERIM = cum[N];
 const xyAt = (s) => { s = ((s % PERIM) + PERIM) % PERIM; let lo = 0, hi = N; while (lo < hi) { const m = (lo + hi) >> 1; if (cum[m] < s) lo = m + 1; else hi = m; } const j = Math.max(1, lo), f = (s - cum[j - 1]) / (cum[j] - cum[j - 1]); return [pts[j - 1][0] + f * (pts[j][0] - pts[j - 1][0]), pts[j - 1][1] + f * (pts[j][1] - pts[j - 1][1])]; };
 const T0 = Date.UTC(2026, 10, 15, 13, 0, 0) / 1000;
-function ride({ laps = 3, v = () => 6, startS = 0, offset = [0, 0], gapAt = null, stand = 0 }) {
+function ride({ laps = 3, v = () => 6, startS = 0, offset = [0, 0], gapAt = null, stand = 0, power = null }) {
   const out = []; let s = startS, t = 0; const total = startS + laps * PERIM;
   for (let q = 0; q < stand; q++) { const [x, y] = xyAt(s), g = proj.inv(x, y); out.push({ t: T0 + t, lat: g[0], lon: g[1], ele: 100 }); t += 1; }
-  while (s < total) { const [x, y] = xyAt(s); if (!(gapAt && t >= gapAt[0] && t < gapAt[1])) { const g = proj.inv(x + offset[0], y + offset[1]); out.push({ t: T0 + t, lat: g[0], lon: g[1], ele: 100 }); } s += v(s % PERIM); t += 1; }
+  while (s < total) { const [x, y] = xyAt(s); if (!(gapAt && t >= gapAt[0] && t < gapAt[1])) { const g = proj.inv(x + offset[0], y + offset[1]); out.push({ t: T0 + t, lat: g[0], lon: g[1], ele: 100, power: power ? power(s % PERIM) : null }); } s += v(s % PERIM); t += 1; }
   return out;
 }
 const gpxText = (points) => `<?xml version="1.0"?><gpx><trk><name>x</name><trkseg>${points.map((p) => `<trkpt lat="${p.lat}" lon="${p.lon}"><ele>${p.ele}</ele><time>${new Date(p.t * 1000).toISOString()}</time></trkpt>`).join("")}</trkseg></trk></gpx>`;
@@ -95,4 +95,46 @@ test("coup de feu saisi : prioritaire sur la détection", () => {
 test("sans catégorie : comportement historique (pas de coup de feu ni de classement)", () => {
   const D = E.computeRace({ circuit: E.stripMeta(makeCircuit()), race: { name: "t" }, riders: [{ id: "a", name: "A", points: ride({ laps: 3 }) }] });
   assert.equal(D.classification.length, 0); assert.equal(D.start_laps.length, 0); assert.equal(D.riders[0].race_laps, null);
+});
+
+// ---- puissance (issue #8) ----
+test("parseGPX lit la puissance (balise <power>, extensions Garmin) et ignore les valeurs absurdes", () => {
+  const g = E.parseGPX(`<gpx><trk><trkseg>
+    <trkpt lat="48.1" lon="2.1"><time>2026-11-15T13:00:00Z</time><extensions><power>250</power></extensions></trkpt>
+    <trkpt lat="48.1" lon="2.1"><time>2026-11-15T13:00:01Z</time><extensions><gpxpx:PowerInWatts>310</gpxpx:PowerInWatts></extensions></trkpt>
+    <trkpt lat="48.1" lon="2.1"><time>2026-11-15T13:00:02Z</time><extensions><power>99999</power></extensions></trkpt>
+    <trkpt lat="48.1" lon="2.1"><time>2026-11-15T13:00:03Z</time></trkpt></trkseg></trk></gpx>`);
+  assert.deepEqual(g.points.map((p) => p.power), [250, 310, null, null]);
+});
+test("puissance moyenne et pic par secteur ; absente quand le coureur n'a pas de capteur", () => {
+  const c = E.stripMeta(makeCircuit()), pw = (s) => (s >= 400 && s < 500 ? 400 : 200);
+  const D = E.computeRace({ circuit: c, race: { name: "t" }, riders: [{ id: "a", name: "A", points: ride({ laps: 3, v: slowSector, power: pw }) }, { id: "b", name: "B", points: ride({ laps: 3, v: slowSector }) }] });
+  assert.equal(D.has_power, true); assert.equal(D.riders[0].has_power, true); assert.equal(D.riders[1].has_power, false);
+  const a = D.results.filter((r) => r.rider === "a"), b = D.results.filter((r) => r.rider === "b");
+  const sand = a.find((r) => r.sector === 2), road = a.find((r) => r.sector === 1);
+  assert.ok(Math.abs(sand.power_avg_w - 400) < 15 && sand.power_peak_w === 400, "secteur 2 : " + sand.power_avg_w); assert.ok(road.power_avg_w > 190 && road.power_avg_w <= 400); assert.equal(road.power_peak_w, 400);
+  assert.ok(b.every((r) => r.power_avg_w === null && r.power_peak_w === null)); assert.ok(D.laps.filter((l) => l.rider === "a").every((l) => l.power_avg_w > 200));
+});
+
+// départ HORS circuit (#18) : le coureur attend sur une portion d'accès jamais reparcourue, puis rejoint le circuit
+function rideOffStart({ J = 1000, away = 80, stand = 20, laps = 4 }) {
+  const [jx, jy] = xyAt(J), nrm = Math.hypot(jx, jy), px = jx + away * jx / nrm, py = jy + away * jy / nrm, out = []; let t = 0;
+  const push = (x, y) => { const g = proj.inv(x, y); out.push({ t: T0 + t, lat: g[0], lon: g[1], ele: 100 }); t += 1; };
+  for (let q = 0; q < stand; q++) push(px, py);
+  const dist = Math.hypot(px - jx, py - jy); for (let d = 6; d < dist; d += 6) push(px + (jx - px) * d / dist, py + (jy - py) * d / dist);
+  let s = J; const total = J + laps * PERIM; while (s < total) { const [x, y] = xyAt(s); push(x, y); s += 6; }
+  return { pts: out, P: [px, py], dist };
+}
+test("départ hors circuit : le clic sur la trace est conservé, le départ est détecté et le tour de départ compte l'approche", () => {
+  const c = E.stripMeta(makeCircuit()), R = rideOffStart({}), tr = E.prepareTrack(R.pts, proj);
+  const sp = E.startFromClick(c, tr, R.P[0], R.P[1]); assert.equal(sp.off_circuit, true); assert.ok(Math.abs(sp.s_m - 1000) < 25, "jonction " + sp.s_m); assert.ok(Math.abs(sp.approach_m - R.dist) < 25, "approche " + sp.approach_m);
+  const det = E.detectStart(c, tr); assert.ok(det.length >= 1 && det[0].off_circuit === true, "départ arrêté hors circuit détecté");
+  const D = E.computeRace({ circuit: { ...c, start: { ...sp, source: "placé" } }, race: { name: "t", categories: [{ id: "a", label: "A", duration_min: 12 }] }, riders: [{ id: "a", name: "A", category: "a", points: R.pts }] });
+  assert.equal(D.categories[0].start_off !== null, true); assert.equal(D.start_laps.length, 1, "tour de départ présent");
+  assert.ok(Math.abs(D.start_laps[0].covered_m - (R.dist + PERIM - 1000)) < 40, "distance " + D.start_laps[0].covered_m);
+  assert.equal(D.riders[0].status, "analysé"); assert.equal(D.classification[0].rank, 1);
+});
+test("clic de départ : la trace lève l'ambiguïté quand deux passages du circuit sont proches", () => {
+  const c = E.stripMeta(makeCircuit()), R = rideOffStart({ away: 0.1 }), tr = E.prepareTrack(R.pts, proj);
+  const sp = E.startFromClick(c, tr, R.P[0], R.P[1]); assert.ok(!sp.off_circuit); assert.ok(Math.abs(sp.s_m - 1000) < 15, "s " + sp.s_m);
 });
