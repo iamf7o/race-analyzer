@@ -151,3 +151,12 @@ test("épingle : un départ équidistant de deux couloirs ne fait pas perdre les
   const laps = D.laps.filter((l) => l.rider === "a"); assert.ok(laps.length >= 2, "tours détectés : " + laps.length);
   const lt = laps.slice(0, 2).map((l) => l.duration_s); assert.ok(lt.every((d) => Math.abs(d - per / 6) < 6), "durées " + lt);
 });
+
+// ligne recoupée une 2e fois 40-60 s plus tard par un couloir voisin (Igny) : un seul passage par tour, le plus proche de la ligne
+test("ligne franchie deux fois par tour (boucle voisine) : un seul passage retenu, celui qui est sur la ligne", () => {
+  const W = [[-60, 0], [60, 0], [60, 30], [-60, 30], [-60, 15], [60, 15], [200, 100], [200, -300], [-200, -300], [-200, 0], [-60, 0], [60, 0], [60, 30], [-60, 30], [-60, 15], [60, 15], [200, 100]];
+  const out = []; let t = 0; for (let k = 1; k < W.length; k++) { const [x0, y0] = W[k - 1], [x1, y1] = W[k], d = Math.hypot(x1 - x0, y1 - y0), n = Math.max(1, Math.round(d / 6)); for (let q = 0; q < n; q++) { const g = proj.inv(x0 + (x1 - x0) * q / n, y0 + (y1 - y0) * q / n); out.push({ t: T0 + t++, lat: g[0], lon: g[1], ele: 100 }); } }
+  const tr = E.prepareTrack(out, proj), cr = E.findCrossings(tr, [0, 0], [1, 0]);
+  assert.equal(cr.length, 2, "passages : " + cr.map((c) => c.lateral_m.toFixed(0)).join(","));
+  assert.ok(cr.every((c) => Math.abs(c.lateral_m) < 3), "tous sur la ligne : " + cr.map((c) => c.lateral_m.toFixed(1)));
+});
