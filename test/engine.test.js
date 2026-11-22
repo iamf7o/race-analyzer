@@ -181,3 +181,20 @@ test("pic de puissance = max de la moyenne sur 5 s dans le secteur (un pic d'1 s
   const s1 = D.results.find((r) => r.rider === "a" && r.sector === 1 && r.lap === 2);
   assert.ok(s1.power_peak_w >= 340 && s1.power_peak_w <= 360, "pic " + s1.power_peak_w + " (un sprint d'1 s à 900 W est lissé)");
 });
+
+// #14 : qualité des secteurs
+test("trou de signal DANS un secteur : secteur inutilisable et exclu par défaut ; temps de tour et autres secteurs intacts", () => {
+  const c = E.stripMeta(makeCircuit()), mk = (g) => ride({ laps: 4, v: slowSector, gapAt: g });
+  const D = E.computeRace({ circuit: c, race: { name: "t" }, riders: [{ id: "a", name: "A", points: mk([380, 392]) }, { id: "b", name: "B", points: mk(null) }] });
+  const row = (rid, lap, sec) => D.results.find((r) => r.rider === rid && r.lap === lap && r.sector === sec);
+  assert.equal(row("a", 2, 3).reliability, "inutilisable"); assert.equal(row("a", 2, 3).excluded_default, true); assert.ok(/trou de signal/.test(row("a", 2, 3).reasons[0]));
+  assert.equal(row("a", 3, 3).reliability, "ok"); assert.equal(row("b", 2, 3).reliability, "ok"); assert.equal(D.quality.counts.inutilisable >= 1, true);
+  const la = D.laps.filter((l) => l.rider === "a"), lb = D.laps.filter((l) => l.rider === "b"); assert.ok(la.every((l, i) => Math.abs(l.duration_s - lb[i].duration_s) < 1.5), "temps de tour inchangés");
+  assert.ok(D.riders[0].warnings.some((w) => /exclu/.test(w)));
+  assert.equal(E.isExcluded(D, row("a", 2, 3)), true); D.exclusions["a|2|3"] = false; assert.equal(E.isExcluded(D, row("a", 2, 3)), false);   // forçage utilisateur
+  assert.match(E.sectorsCSV(D), /reliability,excluded,reasons/);
+});
+test("écart latéral systématique : alerte « circuit à revoir », pas d'exclusion automatique", () => {
+  const c = E.stripMeta(makeCircuit()), D = E.computeRace({ circuit: c, race: { name: "t" }, riders: [{ id: "a", name: "A", points: ride({ laps: 4, offset: [30, 0] }) }, { id: "b", name: "B", points: ride({ laps: 4, offset: [30, 0] }) }] });
+  assert.ok(D.quality.circuit_alerts.length >= 1, "alertes " + D.quality.circuit_alerts.length); assert.equal(D.results.filter((r) => r.excluded_default).length, 0);
+});

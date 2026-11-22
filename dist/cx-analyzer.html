@@ -81,7 +81,7 @@ table.edit input[type=text],table.edit input[type=number],table.edit select{padd
   "use strict";
   const ENGINE_VERSION = "0.1.0", SCHEMA_VERSION = 1;
   const R_EARTH = 6371008.8, DEG = Math.PI / 180;
-  const DEFAULTS = { back_m: 8, fwd_m: 40, accept_lateral_m: 25, flag_lateral_m: 10, noise_m: 3, crossing_max_lateral_m: 40, grid_m: 10 };
+  const DEFAULTS = { back_m: 8, fwd_m: 40, accept_lateral_m: 25, flag_lateral_m: 10, noise_m: 3, crossing_max_lateral_m: 40, grid_m: 10, gap_warn_s: 3, gap_bad_s: 8, jump_ms: 25, unusable_lateral_m: 25, circuit_issue_share: 0.4 };
 
   /* ---------- utilitaires ---------- */
   const median = (a) => { const b = a.filter(Number.isFinite).sort((x, y) => x - y); if (!b.length) return NaN; const m = b.length >> 1; return b.length % 2 ? b[m] : (b[m - 1] + b[m]) / 2; };
@@ -405,13 +405,30 @@ table.edit input[type=text],table.edit input[type=number],table.edit select{padd
     }
 
     // 3) tours, secteurs, fin de course
+    // trous de signal et sauts de position dans la fenêtre [ta, tb] d'un secteur (paires de points qui la recouvrent)
+    const gapJump = (tr, ta, tb) => {
+      let gap = 0, jump = 0; const med = Math.max(1, tr.quality.median_interval_s || 1);
+      for (let i = Math.max(1, bisectLeft(tr.t, ta)); i < tr.n && tr.t[i - 1] < tb; i++) {
+        const dt = tr.t[i] - tr.t[i - 1]; if (dt > gap) gap = dt;
+        if (dt > 0 && dt <= 3 * med + 1) { const v = Math.hypot(tr.x[i] - tr.x[i - 1], tr.y[i] - tr.y[i - 1]) / dt; if (v > jump) jump = v; }
+      }
+      return { gap, jump, med };
+    };
     const sectorRow = (ctx, k, sec, lapno) => {
       const { su, t, tr, m } = ctx, A = k * L + sec.start_m, B = k * L + sec.end_m, tsa = tAt(su, t, A), tsb = tAt(su, t, B); if (tsa === null || tsb === null) return null;
       let latmax = 0, np = 0; for (let i = bisectLeft(su, A); i < tr.n && su[i] <= B; i++) { np++; if (m.lat[i] > latmax) latmax = m.lat[i]; }
       const dur = tsb - tsa, len = sec.end_m - sec.start_m, unc = Math.SQRT2 * P.noise_m / (len / dur);
       let conf = "ok"; if (latmax > P.flag_lateral_m) conf = "à vérifier (écart latéral > " + P.flag_lateral_m + " m)"; else if (unc / dur > 0.15) conf = "peu fiable (secteur court)";
       const pwr = powerStats(tr, tsa, tsb);
-      return { rider: ctx.r.id, lap: lapno, sector: sec.id, category: sec.category, start_s: tsa, end_s: tsb, duration_s: dur, power_avg_w: pwr.avg, power_peak_w: pwr.peak, length_m: len, avg_speed_kmh: len / dur * 3.6, lateral_max_m: latmax, n_points: np, unc_s: unc, confidence: conf };
+      // fiabilité : fiable / douteux / inutilisable (+ motifs). Les trous et sauts rendent le chrono du secteur inutilisable ; l'écart latéral est jugé au 2e passage (voir « circuit à revoir »)
+      const gj = gapJump(tr, tsa, tsb), reasons = []; let level = "ok", latOnly = false;
+      if (gj.gap > Math.max(P.gap_bad_s, 3 * gj.med)) { level = "inutilisable"; reasons.push("trou de signal de " + Math.round(gj.gap) + " s"); }
+      else if (gj.gap > Math.max(P.gap_warn_s, 2.5 * gj.med)) { level = "douteux"; reasons.push("trou de signal de " + Math.round(gj.gap) + " s"); }
+      if (gj.jump > P.jump_ms) { level = "inutilisable"; reasons.push("saut de position (" + Math.round(gj.jump * 3.6) + " km/h)"); }
+      if (latmax > P.unusable_lateral_m) { if (level === "ok") { level = "inutilisable"; latOnly = true; } reasons.push("écart de " + Math.round(latmax) + " m au circuit"); }
+      else if (latmax > P.flag_lateral_m) { if (level === "ok") level = "douteux"; reasons.push("écart de " + Math.round(latmax) + " m au circuit"); }
+      if (conf.startsWith("peu fiable")) { if (level === "ok") level = "douteux"; reasons.push("secteur très court"); }
+      return { rider: ctx.r.id, lap: lapno, sector: sec.id, category: sec.category, start_s: tsa, end_s: tsb, duration_s: dur, power_avg_w: pwr.avg, power_peak_w: pwr.peak, length_m: len, avg_speed_kmh: len / dur * 3.6, lateral_max_m: latmax, n_points: np, unc_s: unc, confidence: conf, gap_max_s: Math.round(gj.gap * 10) / 10, reliability: level, reasons, lat_only: latOnly, excluded_default: level === "inutilisable" };
     };
     for (const ctx of ctxs) {
       const { r, rider, cat, tr, m, su, t } = ctx, ci = cat ? catInfo[cat.id] : null, gunKnown = ci && ci.gun_utc !== null;
@@ -464,6 +481,18 @@ table.edit input[type=text],table.edit input[type=number],table.edit select{padd
       if (rider.warnings.length) rider.status = "à vérifier";
     }
 
+    // 3b) qualité : un même secteur douteux chez beaucoup de coureurs / à (presque) chaque tour d'un coureur = problème du CIRCUIT, pas de la trace : on n'exclut pas, on alerte
+    { const rows = out.results.concat(out.start_results), bySec = {}, byRS = {};
+      rows.forEach((r) => { (bySec[r.sector] = bySec[r.sector] || []).push(r); (byRS[r.rider + "|" + r.sector] = byRS[r.rider + "|" + r.sector] || []).push(r); });
+      const far = (r) => r.lateral_max_m > P.flag_lateral_m, alerts = [], issueSec = new Set(), issueRS = new Set();
+      for (const sid in bySec) { const a = bySec[sid], sh = a.filter(far).length / a.length; if (a.length >= 4 && sh >= P.circuit_issue_share) { issueSec.add(+sid); alerts.push({ sector: +sid, rider: null, share: Math.round(sh * 100) / 100, rows: a.length, lateral_median_m: Math.round(median(a.filter(far).map((r) => r.lateral_max_m))) }); } }
+      for (const key in byRS) { const a = byRS[key], sh = a.filter(far).length / a.length, [rid, sid] = key.split("|"); if (a.length >= 3 && sh >= 0.6 && !issueSec.has(+sid)) { issueRS.add(key); alerts.push({ sector: +sid, rider: rid, share: Math.round(sh * 100) / 100, rows: a.length, lateral_median_m: Math.round(median(a.filter(far).map((r) => r.lateral_max_m))) }); } }
+      rows.forEach((r) => { if (r.lat_only && (issueSec.has(r.sector) || issueRS.has(r.rider + "|" + r.sector))) { r.reliability = "douteux"; r.excluded_default = false; r.reasons.push("écart systématique : circuit à revoir"); } });
+      const cnt = { ok: 0, douteux: 0, inutilisable: 0 }; rows.forEach((r) => cnt[r.reliability]++);
+      out.quality = { thresholds: { gap_warn_s: P.gap_warn_s, gap_bad_s: P.gap_bad_s, jump_ms: P.jump_ms, unusable_lateral_m: P.unusable_lateral_m, flag_lateral_m: P.flag_lateral_m }, counts: cnt, circuit_alerts: alerts };
+      out.riders.forEach((rd) => { const n = rows.filter((r) => r.rider === rd.id && r.excluded_default).length; if (n) { rd.warnings.push(n + " secteur(s) exclu(s) par défaut (trou de signal, saut ou écart important) : voir « Qualité des données »."); rd.status = "à vérifier"; } });
+    }
+    out.exclusions = {};   // forçages de l'utilisateur : "coureur|tour|secteur" -> true (exclu) / false (inclus)
     // 4) classement par catégorie : tours (décroissant) puis temps ; abandons à la suite
     for (const c of cats) {
       const mem = out.riders.filter((x) => x.category === c.id && x.race_laps !== null);
@@ -485,9 +514,10 @@ table.edit input[type=text],table.edit input[type=number],table.edit select{padd
   const q = (v) => { const s = String(v); return /[",\n;]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; };
   const toCSV = (rows, cols) => [cols.join(",")].concat(rows.map((r) => cols.map((c) => q(r[c] === undefined || r[c] === null ? "" : (typeof r[c] === "number" ? +r[c].toFixed(3) : r[c]))).join(","))).join("\n");
   const lapsCSV = (D) => toCSV(D.laps, ["rider", "lap", "start_local", "duration_s", "power_avg_w", "abs_start", "abs_end"]);
-  const sectorsCSV = (D) => toCSV(D.results.map((r) => ({ ...r, sub: (D.sectors.find((s) => s.id === r.sector) || {}).sub })), ["rider", "lap", "sector", "category", "sub", "duration_s", "length_m", "avg_speed_kmh", "power_avg_w", "power_peak_w", "lateral_max_m", "unc_s", "confidence"]);
+  const isExcluded = (D, r) => { const k = r.rider + "|" + r.lap + "|" + r.sector, o = D.exclusions && D.exclusions[k]; return o === undefined || o === null ? !!r.excluded_default : !!o; };
+  const sectorsCSV = (D) => toCSV(D.results.map((r) => ({ ...r, sub: (D.sectors.find((s) => s.id === r.sector) || {}).sub, excluded: isExcluded(D, r) ? 1 : 0, reasons: (r.reasons || []).join(" ; ") })), ["rider", "lap", "sector", "category", "sub", "duration_s", "length_m", "avg_speed_kmh", "power_avg_w", "power_peak_w", "lateral_max_m", "unc_s", "confidence", "reliability", "excluded", "reasons"]);
 
-  return { ENGINE_VERSION, SCHEMA_VERSION, DEFAULTS, parseGPX, makeProjection, prepareTrack, posAt, headingAt, findCrossings, buildCircuit, withSectors, stripMeta, matchTrack, speedProfile, curvatureProfile, suggestSectors, computeRace, detectStart, startAtTime, startFromClick, lapsCSV, sectorsCSV, median, mean, slug, refArrays };
+  return { ENGINE_VERSION, SCHEMA_VERSION, DEFAULTS, parseGPX, makeProjection, prepareTrack, posAt, headingAt, findCrossings, buildCircuit, withSectors, stripMeta, matchTrack, speedProfile, curvatureProfile, suggestSectors, computeRace, detectStart, startAtTime, startFromClick, lapsCSV, sectorsCSV, isExcluded, median, mean, slug, refArrays };
 });
 </script>
 <script>/*! Cyclocross Analyzer — éléments d'interface partagés (graphiques SVG, infobulle, fond de carte). Sans dépendance. */
@@ -629,7 +659,21 @@ table.edit input[type=text],table.edit input[type=number],table.edit select{padd
     const mainGroup = Object.keys(groups).sort((a, b) => groups[b] - groups[a])[0], multiGroup = Object.keys(groups).length > 1;
     const secName = (s) => "S" + s.id + " · " + (s.label ? s.label + " · " : "") + (s.sub ? (s.sub === "sable" ? "sable" : s.category + " – " + s.sub) : s.category) + " · " + s.length_m + " m";
     const LAPS = {}; D.laps.forEach((l) => (LAPS[l.rider] = LAPS[l.rider] || []).push(l)); Object.values(LAPS).forEach((a) => a.sort((x, y) => x.lap - y.lap));
-    const RES = {}; D.results.forEach((r) => { ((RES[r.rider] = RES[r.rider] || {})[r.lap] = RES[r.rider][r.lap] || {})[r.sector] = r; });
+    // qualité des secteurs : exclus par défaut (trou de signal, saut), forçable ligne par ligne ; un secteur exclu sort des moyennes, meilleurs temps et comparaisons (pas des temps de tour ni du classement)
+    D.exclusions = D.exclusions || {};
+    const exKey = (r) => r.rider + "|" + r.lap + "|" + r.sector, isExcl = (r) => { const o = D.exclusions[exKey(r)]; return o === undefined || o === null ? !!r.excluded_default : !!o; };
+    let RES = {}; const buildRES = () => { RES = {}; D.results.forEach((r) => { if (isExcl(r)) return; ((RES[r.rider] = RES[r.rider] || {})[r.lap] = RES[r.rider][r.lap] || {})[r.sector] = r; }); }; buildRES();
+    const flagged = () => D.results.filter((r) => (r.reliability && r.reliability !== "ok") || D.exclusions[exKey(r)] !== undefined);
+    const qualityNote = () => { const n = D.results.filter(isExcl).length, m = D.results.filter((r) => !isExcl(r) && r.reliability === "douteux").length; return n || m || (D.quality && D.quality.circuit_alerts.length) ? `<button class="chip on" style="--c:#e8590c" data-act="tab" data-tab="sectors" title="Voir la qualité des données">⚠ ${n} secteur(s) exclu(s)${m ? " · " + m + " douteux" : ""}</button>` : ""; };
+    function qualityCard() {
+      const lvl = { inutilisable: 0, douteux: 1, ok: 2 }, rows = flagged().sort((a, b) => (isExcl(b) - isExcl(a)) || (lvl[a.reliability] - lvl[b.reliability])); if (!rows.length && !(D.quality && D.quality.circuit_alerts.length)) return "";
+      const nEx = D.results.filter(isExcl).length, al = (D.quality && D.quality.circuit_alerts) || [];
+      const alerts = al.map((a) => `<p class="note" style="color:#e8590c">⚠ <b>Circuit à revoir ?</b> S${a.sector}${a.rider ? " chez " + esc((R[a.rider] || {}).name || a.rider) : ""} : écart ≈ ${a.lateral_median_m} m au circuit dans ${Math.round(a.share * 100)} % des passages${a.rider ? "" : ", chez plusieurs coureurs"} : plutôt un tracé de référence imprécis qu'un mauvais signal (rien n'est exclu automatiquement pour cela).</p>`).join("");
+      const tr = rows.map((r) => { const ex = isExcl(r), forced = D.exclusions[exKey(r)] !== undefined; return `<tr><td><input type="checkbox" data-act="incl" data-key="${esc(exKey(r))}" ${ex ? "" : "checked"} aria-label="Inclure"></td><td>${esc((R[r.rider] || {}).name || r.rider)}</td><td>T${r.lap}</td><td>S${r.sector}</td><td><span class="badge" style="${r.reliability === "inutilisable" ? "color:#c92a2a;border-color:#c92a2a" : r.reliability === "douteux" ? "color:#e8590c;border-color:#e8590c" : ""}">${esc(r.reliability)}</span>${forced ? ' <span class="badge">forcé</span>' : ""}</td><td>${esc((r.reasons || []).join(" ; "))}</td></tr>`; }).join("");
+      return `<div class="card" style="margin-bottom:12px"><h2>Qualité des données GPS <span class="note">· ${nEx} secteur(s) exclu(s) des moyennes, meilleurs temps et comparaisons</span></h2>
+        <div class="hint">Les temps de tour et le classement ne changent pas (ils reposent sur le passage de la ligne). Les secteurs avec un trou de signal ou un saut de position sont exclus par défaut ; les « douteux » restent comptés. Cochez pour inclure, décochez pour exclure.</div>${alerts}
+        ${rows.length ? `<div class="ctl"><button data-act="excl-doubt">Exclure tous les douteux</button><button data-act="excl-reset">Tout remettre par défaut</button></div><details ${rows.length <= 10 || rows.some(isExcl) ? "open" : ""}><summary>${rows.length} ligne(s) à examiner</summary><div class="scroll"><table class="edit"><thead><tr><th>Inclure</th><th>Coureur</th><th>Tour</th><th>Secteur</th><th>Niveau</th><th>Motif</th></tr></thead><tbody>${tr}</tbody></table></div></details>` : ""}</div>`;
+    }
     const st = { tab: "summary", vis: new Set(RIDERS.filter((r) => r.group === mainGroup).map((r) => r.id)), skip1: !(D.start_laps && D.start_laps.length), metric: "mean", bg: opts.bg !== false,
       dd: { rider: null, lap: "avg", sector: null, cmp: null, cmpLap: "avg", mode: "delta" } };
     const GRID = Array.from({ length: Math.floor(L_M / 10) + 1 }, (_, i) => i * 10), NB = GRID.length - 1;
@@ -687,7 +731,7 @@ table.edit input[type=text],table.edit input[type=number],table.edit select{padd
     const Q = (k) => rootEl.querySelector(`[data-r="${k}"]`);
     function renderControls() {
       Q("controls").innerHTML = `<div class="chips" role="group" aria-label="Coureurs">${RIDERS.map((r) => `<button class="chip ${st.vis.has(r.id) ? "on" : ""}" data-act="rider" data-rider="${r.id}" style="--c:${COL[r.id]}"><span class="dot"></span>${esc(r.name)}${multiGroup ? ` <span class="badge">${esc(r.group)}</span>` : ""}</button>`).join("")}</div>
-        <label class="chk"><input type="checkbox" id="skip1" ${st.skip1 ? "checked" : ""}> Exclure le tour 1 des statistiques (départ arrêté)</label>`;
+        <label class="chk"><input type="checkbox" id="skip1" ${st.skip1 ? "checked" : ""}> Exclure le tour 1 des statistiques (départ arrêté)</label>${qualityNote()}`;
       Q("controls").querySelector("#skip1").onchange = (e) => { st.skip1 = e.target.checked; render(); };
       Q("tabs").innerHTML = [["summary", "Synthèse"], ["sectors", "Secteurs"], ["deep", "Deep dive"]].map(([k, l]) => `<button class="tab ${st.tab === k ? "on" : ""}" data-act="tab" data-tab="${k}">${l}</button>`).join("");
     }
@@ -732,6 +776,7 @@ table.edit input[type=text],table.edit input[type=number],table.edit select{padd
     }
     function renderSectors() {
       const V = vis(); if (!V.length) return `<div class="card">Sélectionnez au moins un coureur.</div>`;
+      const qc = qualityCard();
       const mk = [["mean", "Moyenne"], ["median", "Médiane"], ["best", "Meilleur"], ["std", "Régularité (σ)"]], m = st.metric, val = {};
       V.forEach((r) => { val[r] = {}; ORDER.forEach((sid) => (val[r][sid] = secStat(r, sid, m))); });
       const bestSec = {}; ORDER.forEach((sid) => (bestSec[sid] = Math.min(...V.map((r) => val[r][sid]).filter(isFinite))));
@@ -744,7 +789,7 @@ table.edit input[type=text],table.edit input[type=number],table.edit select{padd
       const totalRow = m === "std" ? "" : `<tr style="font-weight:700"><td>Tour complet (somme)</td>${V.map((r) => `<td>${fmt(ORDER.reduce((a, sid) => a + val[r][sid], 0))}</td>`).join("")}<td></td></tr>`;
       const groupsB = ORDER.map((sid) => { const s = S[sid], b = Math.min(...V.map((r) => secStat(r, sid, "mean")).filter(isFinite)); return { label: "S" + sid, sub: s.label ? (s.label.length > 16 ? s.label.slice(0, 15) + "…" : s.label) : s.length_m + " m", go: (bar) => ({ sector: sid, rider: bar.rider, lap: "avg" }), bars: V.map((r) => { const v = secStat(r, sid, "mean") - b; return { v, color: COL[r], rider: r, tip: `<b>${secName(s)}</b><br>${R[r].name} : ${fmt(secStat(r, sid, "mean"))} (${v < 0.005 ? "meilleur" : fs1(v)})` }; }) }; });
       const powCard = !D.has_power ? "" : `<div class="card" style="margin-top:12px"><h2>Puissance par secteur <span class="note">· W moyens (pic = max sur 5 s) · ${st.skip1 ? "tours 2+" : "tous tours"}</span></h2><div class="scroll"><table><thead><tr><th>Secteur</th>${V.map((r) => `<th style="color:${COL[r]}">${esc(R[r].name)}</th>`).join("")}</tr></thead><tbody>${ORDER.map((sid) => `<tr><td><span class="dot" style="background:${CAT[catOf(S[sid])]}"></span>${esc(secName(S[sid]))}</td>${V.map((r) => { const q = powRows(r, sid); return q.length ? `<td>${Math.round(mean(q.map((x) => x.power_avg_w)))} <span class="note">(${Math.max(...q.map((x) => x.power_peak_w))})</span></td>` : "<td class=\"note\">–</td>"; }).join("")}</tr>`).join("")}</tbody></table></div><div class="hint">Moyenne des puissances moyennes de chaque tour retenu, pic = meilleur échantillon enregistré (souvent 1 s). Un coureur sans capteur de puissance affiche –.</div></div>`;
-      return `<div class="card"><div class="ctl"><span>Indicateur :</span><div class="seg" role="group">${mk.map(([k, l]) => `<button class="${m === k ? "on" : ""}" data-act="metric" data-metric="${k}">${l}</button>`).join("")}</div><span class="note">${st.skip1 ? "tours 2+" : "tous tours"} · cliquez une cellule pour le deep dive</span></div>
+      return qc + `<div class="card"><div class="ctl"><span>Indicateur :</span><div class="seg" role="group">${mk.map(([k, l]) => `<button class="${m === k ? "on" : ""}" data-act="metric" data-metric="${k}">${l}</button>`).join("")}</div><span class="note">${st.skip1 ? "tours 2+" : "tous tours"} · cliquez une cellule pour le deep dive</span></div>
         <div class="scroll" style="margin-top:8px"><table><thead><tr><th>Secteur</th>${V.map((r) => `<th style="color:${COL[r]}">${esc(R[r].name)}</th>`).join("")}<th>Meilleur</th></tr></thead><tbody>${rows}${catRows}${totalRow}</tbody></table></div></div>
         ${powCard}<div class="card" style="margin-top:12px"><h2>Temps perdu par secteur sur le meilleur du champ</h2><div class="hint">Moyenne par tour · une barre haute = secteur où ce coureur perd le plus · cliquez une barre</div><div style="max-width:900px">${U.barChart({ groups: groupsB, ylabel: "s perdues", h: 270 })}</div><div class="legend">${V.map((r) => `<span><i style="background:${COL[r]}"></i>${esc(R[r].name)}</span>`).join("")}</div></div>`;
     }
@@ -781,7 +826,7 @@ table.edit input[type=text],table.edit input[type=number],table.edit select{padd
       return h + secCard + matrix;
     }
     function render() {
-      const y = scrollY; renderControls();
+      const y = scrollY; buildRES(); renderControls();
       Q("view").innerHTML = st.tab === "summary" ? renderSummary() : st.tab === "sectors" ? renderSectors() : renderDeep();
       U.wireCharts(Q("view"));
       if (st.tab === "deep") { const mv = rootEl.querySelector(".mapwrap svg"); if (mv) U.attachZoom(mv, st.mapView || (st.mapView = {})); const g = (id) => rootEl.querySelector("#" + id);
@@ -793,6 +838,8 @@ table.edit input[type=text],table.edit input[type=number],table.edit select{padd
     rootEl.addEventListener("click", (e) => {
       const t = e.target.closest("[data-act]"); if (!t) return; const a = t.dataset.act;
       if (a === "rider") { const id = t.dataset.rider; st.vis.has(id) ? (st.vis.size > 1 && st.vis.delete(id)) : st.vis.add(id); render(); }
+      else if (a === "incl") { const k = t.dataset.key, r = D.results.find((x) => exKey(x) === k); if (r) { const want = !t.checked; if (want === !!r.excluded_default) delete D.exclusions[k]; else D.exclusions[k] = want; render(); } }
+      else if (a === "excl-doubt") { D.results.forEach((r) => { if (r.reliability === "douteux") D.exclusions[exKey(r)] = true; }); render(); } else if (a === "excl-reset") { D.exclusions = {}; render(); }
       else if (a === "tab") { st.tab = t.dataset.tab; render(); } else if (a === "metric") { st.metric = t.dataset.metric; render(); } else if (a === "mode") { st.dd.mode = t.dataset.mode; render(); }
       else if (a === "bg") { st.bg = t.checked; render(); }
       else if (a === "sec") { const id = +t.dataset.sector; st.dd.sector = st.dd.sector === id ? null : id; st.tab = "deep"; render(); }
