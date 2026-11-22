@@ -8,7 +8,7 @@
   "use strict";
   const ENGINE_VERSION = "0.1.0", SCHEMA_VERSION = 1;
   const R_EARTH = 6371008.8, DEG = Math.PI / 180;
-  const DEFAULTS = { back_m: 8, fwd_m: 40, accept_lateral_m: 25, flag_lateral_m: 10, noise_m: 3, crossing_max_lateral_m: 40, grid_m: 10 };
+  const DEFAULTS = { back_m: 8, fwd_m: 40, accept_lateral_m: 25, flag_lateral_m: 10, noise_m: 3, crossing_max_lateral_m: 40, grid_m: 10, gap_warn_s: 3, gap_bad_s: 8, jump_ms: 25, unusable_lateral_m: 25, circuit_issue_share: 0.4 };
 
   /* ---------- utilitaires ---------- */
   const median = (a) => { const b = a.filter(Number.isFinite).sort((x, y) => x - y); if (!b.length) return NaN; const m = b.length >> 1; return b.length % 2 ? b[m] : (b[m - 1] + b[m]) / 2; };
@@ -318,13 +318,30 @@
     }
 
     // 3) tours, secteurs, fin de course
+    // trous de signal et sauts de position dans la fenêtre [ta, tb] d'un secteur (paires de points qui la recouvrent)
+    const gapJump = (tr, ta, tb) => {
+      let gap = 0, jump = 0; const med = Math.max(1, tr.quality.median_interval_s || 1);
+      for (let i = Math.max(1, bisectLeft(tr.t, ta)); i < tr.n && tr.t[i - 1] < tb; i++) {
+        const dt = tr.t[i] - tr.t[i - 1]; if (dt > gap) gap = dt;
+        if (dt > 0 && dt <= 3 * med + 1) { const v = Math.hypot(tr.x[i] - tr.x[i - 1], tr.y[i] - tr.y[i - 1]) / dt; if (v > jump) jump = v; }
+      }
+      return { gap, jump, med };
+    };
     const sectorRow = (ctx, k, sec, lapno) => {
       const { su, t, tr, m } = ctx, A = k * L + sec.start_m, B = k * L + sec.end_m, tsa = tAt(su, t, A), tsb = tAt(su, t, B); if (tsa === null || tsb === null) return null;
       let latmax = 0, np = 0; for (let i = bisectLeft(su, A); i < tr.n && su[i] <= B; i++) { np++; if (m.lat[i] > latmax) latmax = m.lat[i]; }
       const dur = tsb - tsa, len = sec.end_m - sec.start_m, unc = Math.SQRT2 * P.noise_m / (len / dur);
       let conf = "ok"; if (latmax > P.flag_lateral_m) conf = "à vérifier (écart latéral > " + P.flag_lateral_m + " m)"; else if (unc / dur > 0.15) conf = "peu fiable (secteur court)";
       const pwr = powerStats(tr, tsa, tsb);
-      return { rider: ctx.r.id, lap: lapno, sector: sec.id, category: sec.category, start_s: tsa, end_s: tsb, duration_s: dur, power_avg_w: pwr.avg, power_peak_w: pwr.peak, length_m: len, avg_speed_kmh: len / dur * 3.6, lateral_max_m: latmax, n_points: np, unc_s: unc, confidence: conf };
+      // fiabilité : fiable / douteux / inutilisable (+ motifs). Les trous et sauts rendent le chrono du secteur inutilisable ; l'écart latéral est jugé au 2e passage (voir « circuit à revoir »)
+      const gj = gapJump(tr, tsa, tsb), reasons = []; let level = "ok", latOnly = false;
+      if (gj.gap > Math.max(P.gap_bad_s, 3 * gj.med)) { level = "inutilisable"; reasons.push("trou de signal de " + Math.round(gj.gap) + " s"); }
+      else if (gj.gap > Math.max(P.gap_warn_s, 2.5 * gj.med)) { level = "douteux"; reasons.push("trou de signal de " + Math.round(gj.gap) + " s"); }
+      if (gj.jump > P.jump_ms) { level = "inutilisable"; reasons.push("saut de position (" + Math.round(gj.jump * 3.6) + " km/h)"); }
+      if (latmax > P.unusable_lateral_m) { if (level === "ok") { level = "inutilisable"; latOnly = true; } reasons.push("écart de " + Math.round(latmax) + " m au circuit"); }
+      else if (latmax > P.flag_lateral_m) { if (level === "ok") level = "douteux"; reasons.push("écart de " + Math.round(latmax) + " m au circuit"); }
+      if (conf.startsWith("peu fiable")) { if (level === "ok") level = "douteux"; reasons.push("secteur très court"); }
+      return { rider: ctx.r.id, lap: lapno, sector: sec.id, category: sec.category, start_s: tsa, end_s: tsb, duration_s: dur, power_avg_w: pwr.avg, power_peak_w: pwr.peak, length_m: len, avg_speed_kmh: len / dur * 3.6, lateral_max_m: latmax, n_points: np, unc_s: unc, confidence: conf, gap_max_s: Math.round(gj.gap * 10) / 10, reliability: level, reasons, lat_only: latOnly, excluded_default: level === "inutilisable" };
     };
     for (const ctx of ctxs) {
       const { r, rider, cat, tr, m, su, t } = ctx, ci = cat ? catInfo[cat.id] : null, gunKnown = ci && ci.gun_utc !== null;
@@ -377,6 +394,18 @@
       if (rider.warnings.length) rider.status = "à vérifier";
     }
 
+    // 3b) qualité : un même secteur douteux chez beaucoup de coureurs / à (presque) chaque tour d'un coureur = problème du CIRCUIT, pas de la trace : on n'exclut pas, on alerte
+    { const rows = out.results.concat(out.start_results), bySec = {}, byRS = {};
+      rows.forEach((r) => { (bySec[r.sector] = bySec[r.sector] || []).push(r); (byRS[r.rider + "|" + r.sector] = byRS[r.rider + "|" + r.sector] || []).push(r); });
+      const far = (r) => r.lateral_max_m > P.flag_lateral_m, alerts = [], issueSec = new Set(), issueRS = new Set();
+      for (const sid in bySec) { const a = bySec[sid], sh = a.filter(far).length / a.length; if (a.length >= 4 && sh >= P.circuit_issue_share) { issueSec.add(+sid); alerts.push({ sector: +sid, rider: null, share: Math.round(sh * 100) / 100, rows: a.length, lateral_median_m: Math.round(median(a.filter(far).map((r) => r.lateral_max_m))) }); } }
+      for (const key in byRS) { const a = byRS[key], sh = a.filter(far).length / a.length, [rid, sid] = key.split("|"); if (a.length >= 3 && sh >= 0.6 && !issueSec.has(+sid)) { issueRS.add(key); alerts.push({ sector: +sid, rider: rid, share: Math.round(sh * 100) / 100, rows: a.length, lateral_median_m: Math.round(median(a.filter(far).map((r) => r.lateral_max_m))) }); } }
+      rows.forEach((r) => { if (r.lat_only && (issueSec.has(r.sector) || issueRS.has(r.rider + "|" + r.sector))) { r.reliability = "douteux"; r.excluded_default = false; r.reasons.push("écart systématique : circuit à revoir"); } });
+      const cnt = { ok: 0, douteux: 0, inutilisable: 0 }; rows.forEach((r) => cnt[r.reliability]++);
+      out.quality = { thresholds: { gap_warn_s: P.gap_warn_s, gap_bad_s: P.gap_bad_s, jump_ms: P.jump_ms, unusable_lateral_m: P.unusable_lateral_m, flag_lateral_m: P.flag_lateral_m }, counts: cnt, circuit_alerts: alerts };
+      out.riders.forEach((rd) => { const n = rows.filter((r) => r.rider === rd.id && r.excluded_default).length; if (n) { rd.warnings.push(n + " secteur(s) exclu(s) par défaut (trou de signal, saut ou écart important) : voir « Qualité des données »."); rd.status = "à vérifier"; } });
+    }
+    out.exclusions = {};   // forçages de l'utilisateur : "coureur|tour|secteur" -> true (exclu) / false (inclus)
     // 4) classement par catégorie : tours (décroissant) puis temps ; abandons à la suite
     for (const c of cats) {
       const mem = out.riders.filter((x) => x.category === c.id && x.race_laps !== null);
@@ -398,7 +427,8 @@
   const q = (v) => { const s = String(v); return /[",\n;]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; };
   const toCSV = (rows, cols) => [cols.join(",")].concat(rows.map((r) => cols.map((c) => q(r[c] === undefined || r[c] === null ? "" : (typeof r[c] === "number" ? +r[c].toFixed(3) : r[c]))).join(","))).join("\n");
   const lapsCSV = (D) => toCSV(D.laps, ["rider", "lap", "start_local", "duration_s", "power_avg_w", "abs_start", "abs_end"]);
-  const sectorsCSV = (D) => toCSV(D.results.map((r) => ({ ...r, sub: (D.sectors.find((s) => s.id === r.sector) || {}).sub })), ["rider", "lap", "sector", "category", "sub", "duration_s", "length_m", "avg_speed_kmh", "power_avg_w", "power_peak_w", "lateral_max_m", "unc_s", "confidence"]);
+  const isExcluded = (D, r) => { const k = r.rider + "|" + r.lap + "|" + r.sector, o = D.exclusions && D.exclusions[k]; return o === undefined || o === null ? !!r.excluded_default : !!o; };
+  const sectorsCSV = (D) => toCSV(D.results.map((r) => ({ ...r, sub: (D.sectors.find((s) => s.id === r.sector) || {}).sub, excluded: isExcluded(D, r) ? 1 : 0, reasons: (r.reasons || []).join(" ; ") })), ["rider", "lap", "sector", "category", "sub", "duration_s", "length_m", "avg_speed_kmh", "power_avg_w", "power_peak_w", "lateral_max_m", "unc_s", "confidence", "reliability", "excluded", "reasons"]);
 
-  return { ENGINE_VERSION, SCHEMA_VERSION, DEFAULTS, parseGPX, makeProjection, prepareTrack, posAt, headingAt, findCrossings, buildCircuit, withSectors, stripMeta, matchTrack, speedProfile, curvatureProfile, suggestSectors, computeRace, detectStart, startAtTime, startFromClick, lapsCSV, sectorsCSV, median, mean, slug, refArrays };
+  return { ENGINE_VERSION, SCHEMA_VERSION, DEFAULTS, parseGPX, makeProjection, prepareTrack, posAt, headingAt, findCrossings, buildCircuit, withSectors, stripMeta, matchTrack, speedProfile, curvatureProfile, suggestSectors, computeRace, detectStart, startAtTime, startFromClick, lapsCSV, sectorsCSV, isExcluded, median, mean, slug, refArrays };
 });

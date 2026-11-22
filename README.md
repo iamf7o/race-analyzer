@@ -25,6 +25,13 @@ Un `circuit.json` peut être réutilisé pour toute course sur le même tracé. 
 - **analysé** : tout va bien. **à vérifier** : écart latéral > 10 m, trou de signal, etc. **rejeté** : pas de tour complet / circuit différent.
 - Secteur « peu fiable » si incertitude estimée / durée > 15 %. L'incertitude (≈ √2·3 m / vitesse) est une **hypothèse**, pas une mesure.
 
+### Fiabilité par secteur et exclusions
+Chaque ligne coureur × tour × secteur reçoit `reliability` (**ok / douteux / inutilisable**) et des `reasons` :
+- **inutilisable** (exclu par défaut) : trou de signal > 8 s dans le secteur (ou > 3 × l'intervalle médian), saut de position > 25 m/s, ou écart > 25 m au circuit **hors cas systématique**.
+- **douteux** (compté, signalé) : trou de 3 à 8 s, écart de 10 à 25 m, secteur très court.
+- **Circuit à revoir** : un même secteur à plus de 10 m du circuit dans ≥ 40 % des passages (ou ≥ 60 % des tours d'un coureur) = tracé de référence imprécis, pas mauvais signal : alerte, aucune exclusion automatique.
+L'onglet *Secteurs* liste les lignes à examiner (case par ligne pour forcer l'inclusion / l'exclusion, « exclure tous les douteux », « tout remettre par défaut »). Un secteur exclu sort des moyennes, meilleurs temps et comparaisons ; **temps de tour et classement ne changent pas**. Les forçages sont enregistrés dans `results.exclusions` (clé `coureur|tour|secteur`), donc dans `results.json` et la page partageable ; `secteurs.csv` a les colonnes `reliability`, `excluded`, `reasons`.
+
 ## Contrats de données
 `circuit.json` (`kind: cx-circuit`, `schema_version: 1`) : projection, longueur, tracé de référence à 1 m, ligne, secteurs, hash.
 `results.json` (`kind: cx-results`) : version du moteur, empreinte du circuit, coureurs, tours, secteurs, écarts. Heures stockées en UTC, affichées en heure locale.
