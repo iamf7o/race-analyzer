@@ -112,7 +112,7 @@ test("puissance moyenne et pic par secteur ; absente quand le coureur n'a pas de
   assert.equal(D.has_power, true); assert.equal(D.riders[0].has_power, true); assert.equal(D.riders[1].has_power, false);
   const a = D.results.filter((r) => r.rider === "a"), b = D.results.filter((r) => r.rider === "b");
   const sand = a.find((r) => r.sector === 2), road = a.find((r) => r.sector === 1);
-  assert.ok(Math.abs(sand.power_avg_w - 400) < 15 && sand.power_peak_w === 400, "secteur 2 : " + sand.power_avg_w); assert.ok(road.power_avg_w > 190 && road.power_avg_w <= 400); assert.equal(road.power_peak_w, 400);
+  assert.ok(Math.abs(sand.power_avg_w - 400) < 15 && sand.power_peak_w === 400, "secteur 2 : " + sand.power_avg_w); assert.ok(road.power_avg_w > 190 && road.power_avg_w <= 400); assert.ok(road.power_peak_w >= 199 && road.power_peak_w < 260, "pic sur 5 s (et non plus le max instantané) : " + road.power_peak_w); assert.ok(sand.power_peak_w >= road.power_peak_w);
   assert.ok(b.every((r) => r.power_avg_w === null && r.power_peak_w === null)); assert.ok(D.laps.filter((l) => l.rider === "a").every((l) => l.power_avg_w > 200));
 });
 
@@ -159,6 +159,13 @@ test("ligne franchie deux fois par tour (boucle voisine) : un seul passage reten
   const tr = E.prepareTrack(out, proj), cr = E.findCrossings(tr, [0, 0], [1, 0]);
   assert.equal(cr.length, 2, "passages : " + cr.map((c) => c.lateral_m.toFixed(0)).join(","));
   assert.ok(cr.every((c) => Math.abs(c.lateral_m) < 3), "tous sur la ligne : " + cr.map((c) => c.lateral_m.toFixed(1)));
+});
+
+test("pic de puissance = max de la moyenne sur 5 s dans le secteur (un pic d'1 s ne compte pas)", () => {
+  const c = E.stripMeta(makeCircuit()), pw = (s) => (s >= 100 && s < 106 ? 900 : s >= 250 && s < 290 ? 350 : 200);   // 1 s à 900 W (v = 6 m/s) ; effort soutenu à 350 W
+  const D = E.computeRace({ circuit: c, race: { name: "t" }, riders: [{ id: "a", name: "A", points: ride({ laps: 3, v: slowSector, power: pw }) }] });
+  const s1 = D.results.find((r) => r.rider === "a" && r.sector === 1 && r.lap === 2);
+  assert.ok(s1.power_peak_w >= 340 && s1.power_peak_w <= 360, "pic " + s1.power_peak_w + " (un sprint d'1 s à 900 W est lissé)");
 });
 
 // #14 : qualité des secteurs
