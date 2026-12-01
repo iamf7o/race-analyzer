@@ -17,6 +17,7 @@ Un `circuit.json` peut être réutilisé pour toute course sur le même tracé. 
 ## Départ, tour de départ, fin de course
 - La **ligne** (point 0 du circuit) sert à découper les tours ; le **départ** est une position distincte (ex. 187 m après la ligne). Il est détecté dans le GPX (arrêt ≥ 15 s puis démarrage) à l'étape Circuit (bloc 2b) et corrigeable ; sans départ enregistré, il est détecté sur les coureurs de la course.
 - **Catégories** (étape Course) : durée en minutes (1-2 : 50, 3-4 : 40, modifiable) et coup de feu (vide = détecté ; saisi = prioritaire). Fin de course = premier passage de ligne après coup de feu + durée.
+- Il y a un **tour de départ** seulement si le départ est APRÈS la ligne (distance à couvrir ≥ la moitié d'un tour). Départ juste AVANT la ligne (ex. Stains, ~105 m) : pas de tour de départ, T0 = passage de la ligne. Le coup de feu est détecté aussi quand le compteur était en pause automatique à la grille (trou sans déplacement) et il est recoupé entre coureurs en temps absolu, même si les fichiers ne démarrent pas à la même heure.
 - Le **tour de départ** (départ → première ligne) est analysé à part (secteurs entièrement parcourus), exclu des moyennes ; les tours complets vont de ligne à ligne.
 - **Classement** : tours (le tour de départ compte), puis temps depuis le coup de feu. Un abandon (fichier arrêté avant l'arrivée) est classé après les arrivants, ses tours complets restent analysés.
 - Sans catégorie (anciens appels du moteur) : comportement historique.

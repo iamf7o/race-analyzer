@@ -351,7 +351,7 @@
             sg = (C[0][0] - 1) * L + ci.start_m;
           } else { sg = suAtTime(su, t, gunRel); off = Math.abs(cdiff(pmod(sg, L), ci.start_m, L)); covered = C[0][0] * L - sg; }
           if (off > 60) rider.info.push("Pas sur la grille au coup de feu (écart " + Math.round(off) + " m) : tour de départ ignoré.");
-          else if (covered >= 100) t0lap = { k: C[0][0] - 1, sg, covered };
+          else if (covered >= Math.max(100, 0.5 * L)) t0lap = { k: C[0][0] - 1, sg, covered };   // départ APRÈS la ligne : presque un tour à couvrir ; départ juste AVANT la ligne (ex. Stains, ~105 m) : pas de tour de départ, T0 = passage de la ligne
         } else if (gunRel < t[0] - 5) rider.info.push("Le fichier commence après le coup de feu : tour de départ non analysé.");
         if (ci.duration_min) { const tend = gunRel + ci.duration_min * 60, f = C.findIndex((c) => c[1] >= tend); if (f >= 0) { C = C.slice(0, f + 1); finished = true; } else finished = false; }
       }
