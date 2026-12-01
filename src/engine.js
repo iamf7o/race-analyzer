@@ -235,8 +235,17 @@
       let go = -1; for (let q = i; q <= i + 10 && q < n; q++) if (sp[q] > 1.5) { go = q; break; }
       if (go < 0) continue; let fast = false; for (let q = go; q <= go + 8 && q < n; q++) if (sp[q] > 4) { fast = true; break; }
       if (!fast) continue;
-      const sp0 = startPoint(tr, m, L, go - 1, { ...DEFAULTS, ...(P || {}) }); out.push({ t: tr.t[go - 1], s: sp0.s_m, i: go - 1, x: tr.x[go - 1], y: tr.y[go - 1], off: !!sp0.off_circuit, sp: sp0 }); i = go + 60;
+      const sp0 = startPoint(tr, m, L, go - 1, { ...DEFAULTS, ...(P || {}) }); out.push({ t: tr.t[go - 1], s: sp0.s_m, i: go - 1, x: tr.x[go - 1], y: tr.y[go - 1], off: !!sp0.off_circuit, sp: sp0 });
+      i = go + 60;
     }
+    // départ arrêté avec PAUSE AUTOMATIQUE du compteur : l'attente à la grille laisse un trou dans l'enregistrement (sans déplacement), puis ça repart vite à la reprise
+    for (let i = 1; i < n - 8 && tr.t[i] < tmax; i++) {
+      if (tr.t[i] - tr.t[i - 1] < 8 || Math.hypot(tr.x[i] - tr.x[i - 1], tr.y[i] - tr.y[i - 1]) > 25) continue;
+      let fast = false; for (let q = i + 1; q <= i + 8 && q < n; q++) if (sp[q] > 4) { fast = true; break; }
+      if (!fast || out.some((o) => Math.abs(o.t - tr.t[i]) < 30)) continue;
+      const sp0 = startPoint(tr, m, L, i, { ...DEFAULTS, ...(P || {}) }); out.push({ t: tr.t[i] - 1, s: sp0.s_m, i, x: tr.x[i], y: tr.y[i], off: !!sp0.off_circuit, sp: sp0, paused: true });
+    }
+    out.sort((a, b) => a.t - b.t);
     return out;
   }
   // consensus : l'instant partagé par le plus de coureurs (± win s) ; position = médiane circulaire

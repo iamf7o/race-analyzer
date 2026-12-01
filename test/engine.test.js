@@ -160,3 +160,10 @@ test("ligne franchie deux fois par tour (boucle voisine) : un seul passage reten
   assert.equal(cr.length, 2, "passages : " + cr.map((c) => c.lateral_m.toFixed(0)).join(","));
   assert.ok(cr.every((c) => Math.abs(c.lateral_m) < 3), "tous sur la ligne : " + cr.map((c) => c.lateral_m.toFixed(1)));
 });
+
+// compteur en pause automatique à la grille : l'attente laisse un TROU dans l'enregistrement, le départ doit quand même être détecté
+test("départ arrêté avec pause automatique du compteur (trou à la grille) : départ et tour de départ détectés", () => {
+  const pts = ride({ laps: 4, startS: 120, stand: 30 }).filter((p) => !(p.t - T0 >= 2 && p.t - T0 < 30));
+  const D = race([pts]); assert.equal(D.start_laps.length, 1, "tour de départ"); assert.ok(Math.abs(D.categories[0].start_m - 120) < 25, "départ à " + D.categories[0].start_m + " m");
+  const det = E.detectStart(E.stripMeta(makeCircuit()), E.prepareTrack(pts, proj)); assert.ok(det.length >= 1 && Math.abs(det[0].s_m - 120) < 25, "détection sur le circuit");
+});
