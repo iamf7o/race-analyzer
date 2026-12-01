@@ -320,8 +320,9 @@
     for (const c of cats) {
       const mem = ctxs.filter((x) => x.cat && x.cat.id === c.id), info = { id: c.id, label: c.label, duration_min: c.duration_min, gun_utc: null, gun_local: "", gun_source: "non détecté", start_m: circStart, start_source: circStart !== null ? "circuit" : "non détecté", start_off: circOff ? [circOff.x, circOff.y] : null, n_riders: mem.length };
       if (c.gun_local_s !== null && isFinite(c.gun_local_s)) { info.gun_utc = dayBase + c.gun_local_s; info.gun_source = "saisi"; }
-      const cs = mem.length ? consensus(mem.map((x) => x.cands), L, 25, circOff || circStart) : null;
-      if (cs) { if (info.gun_utc === null) { info.gun_utc = mem[0].tr.t0 + cs.t; info.gun_source = "détecté (" + cs.n + " coureur" + (cs.n > 1 ? "s" : "") + ")"; } if (circStart === null) { info.start_m = Math.round(cs.s); info.start_source = "détecté"; if (cs.off) info.start_off = cs.xy; } }
+      // les départs détectés sont relatifs au début de CHAQUE fichier : on les passe en temps absolu avant de chercher le consensus entre coureurs
+      const cs = mem.length ? consensus(mem.map((x) => x.cands.map((c) => ({ ...c, t: c.t + x.tr.t0 }))), L, 25, circOff || circStart) : null;
+      if (cs) { if (info.gun_utc === null) { info.gun_utc = cs.t; info.gun_source = "détecté (" + cs.n + " coureur" + (cs.n > 1 ? "s" : "") + ")"; } if (circStart === null) { info.start_m = Math.round(cs.s); info.start_source = "détecté"; if (cs.off) info.start_off = cs.xy; } }
       if (info.gun_utc !== null) info.gun_local = hhmmss(info.gun_utc);
       catInfo[c.id] = info; out.categories.push(info);
     }

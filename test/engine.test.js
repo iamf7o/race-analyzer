@@ -167,3 +167,10 @@ test("départ arrêté avec pause automatique du compteur (trou à la grille) : 
   const D = race([pts]); assert.equal(D.start_laps.length, 1, "tour de départ"); assert.ok(Math.abs(D.categories[0].start_m - 120) < 25, "départ à " + D.categories[0].start_m + " m");
   const det = E.detectStart(E.stripMeta(makeCircuit()), E.prepareTrack(pts, proj)); assert.ok(det.length >= 1 && Math.abs(det[0].s_m - 120) < 25, "détection sur le circuit");
 });
+
+// fichiers qui n'ont pas démarré en même temps (enregistrement lancé plus tôt ou plus tard) : le coup de feu doit être trouvé en temps ABSOLU
+test("coup de feu : consensus entre coureurs dont les fichiers démarrent à des heures différentes", () => {
+  const a = ride({ laps: 4, startS: 120, stand: 80 }), b = ride({ laps: 4, startS: 120, stand: 80 }).slice(40);   // b : fichier démarré 40 s plus tard (attente déjà commencée)
+  const D = race([a, b]); assert.match(D.categories[0].gun_source, /2 coureurs/); assert.equal(D.start_laps.length, 2, "tours de départ");
+  assert.ok(Math.abs(D.categories[0].gun_utc - (T0 + 80)) < 4, "gun " + (D.categories[0].gun_utc - T0));
+});
