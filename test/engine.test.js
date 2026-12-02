@@ -117,7 +117,7 @@ test("puissance moyenne et pic par secteur ; absente quand le coureur n'a pas de
 });
 
 // départ HORS circuit (#18) : le coureur attend sur une portion d'accès jamais reparcourue, puis rejoint le circuit
-function rideOffStart({ J = 1000, away = 80, stand = 20, laps = 4 }) {
+function rideOffStart({ J = 400, away = 80, stand = 20, laps = 4 }) {
   const [jx, jy] = xyAt(J), nrm = Math.hypot(jx, jy), px = jx + away * jx / nrm, py = jy + away * jy / nrm, out = []; let t = 0;
   const push = (x, y) => { const g = proj.inv(x, y); out.push({ t: T0 + t, lat: g[0], lon: g[1], ele: 100 }); t += 1; };
   for (let q = 0; q < stand; q++) push(px, py);
@@ -127,16 +127,16 @@ function rideOffStart({ J = 1000, away = 80, stand = 20, laps = 4 }) {
 }
 test("départ hors circuit : le clic sur la trace est conservé, le départ est détecté et le tour de départ compte l'approche", () => {
   const c = E.stripMeta(makeCircuit()), R = rideOffStart({}), tr = E.prepareTrack(R.pts, proj);
-  const sp = E.startFromClick(c, tr, R.P[0], R.P[1]); assert.equal(sp.off_circuit, true); assert.ok(Math.abs(sp.s_m - 1000) < 25, "jonction " + sp.s_m); assert.ok(Math.abs(sp.approach_m - R.dist) < 25, "approche " + sp.approach_m);
+  const sp = E.startFromClick(c, tr, R.P[0], R.P[1]); assert.equal(sp.off_circuit, true); assert.ok(Math.abs(sp.s_m - 400) < 25, "jonction " + sp.s_m); assert.ok(Math.abs(sp.approach_m - R.dist) < 25, "approche " + sp.approach_m);
   const det = E.detectStart(c, tr); assert.ok(det.length >= 1 && det[0].off_circuit === true, "départ arrêté hors circuit détecté");
   const D = E.computeRace({ circuit: { ...c, start: { ...sp, source: "placé" } }, race: { name: "t", categories: [{ id: "a", label: "A", duration_min: 12 }] }, riders: [{ id: "a", name: "A", category: "a", points: R.pts }] });
   assert.equal(D.categories[0].start_off !== null, true); assert.equal(D.start_laps.length, 1, "tour de départ présent");
-  assert.ok(Math.abs(D.start_laps[0].covered_m - (R.dist + PERIM - 1000)) < 40, "distance " + D.start_laps[0].covered_m);
+  assert.ok(Math.abs(D.start_laps[0].covered_m - (R.dist + PERIM - 400)) < 40, "distance " + D.start_laps[0].covered_m);
   assert.equal(D.riders[0].status, "analysé"); assert.equal(D.classification[0].rank, 1);
 });
 test("clic de départ : la trace lève l'ambiguïté quand deux passages du circuit sont proches", () => {
   const c = E.stripMeta(makeCircuit()), R = rideOffStart({ away: 0.1 }), tr = E.prepareTrack(R.pts, proj);
-  const sp = E.startFromClick(c, tr, R.P[0], R.P[1]); assert.ok(!sp.off_circuit); assert.ok(Math.abs(sp.s_m - 1000) < 15, "s " + sp.s_m);
+  const sp = E.startFromClick(c, tr, R.P[0], R.P[1]); assert.ok(!sp.off_circuit); assert.ok(Math.abs(sp.s_m - 400) < 15, "s " + sp.s_m);
 });
 
 // couloirs parallèles : un circuit en épingle (aller / retour distants de 15 m) ; la grille est entre les deux couloirs
@@ -159,6 +159,20 @@ test("ligne franchie deux fois par tour (boucle voisine) : un seul passage reten
   const tr = E.prepareTrack(out, proj), cr = E.findCrossings(tr, [0, 0], [1, 0]);
   assert.equal(cr.length, 2, "passages : " + cr.map((c) => c.lateral_m.toFixed(0)).join(","));
   assert.ok(cr.every((c) => Math.abs(c.lateral_m) < 3), "tous sur la ligne : " + cr.map((c) => c.lateral_m.toFixed(1)));
+});
+
+// compteur en pause automatique à la grille : l'attente laisse un TROU dans l'enregistrement, le départ doit quand même être détecté
+test("départ arrêté avec pause automatique du compteur (trou à la grille) : départ et tour de départ détectés", () => {
+  const pts = ride({ laps: 4, startS: 120, stand: 30 }).filter((p) => !(p.t - T0 >= 2 && p.t - T0 < 30));
+  const D = race([pts]); assert.equal(D.start_laps.length, 1, "tour de départ"); assert.ok(Math.abs(D.categories[0].start_m - 120) < 25, "départ à " + D.categories[0].start_m + " m");
+  const det = E.detectStart(E.stripMeta(makeCircuit()), E.prepareTrack(pts, proj)); assert.ok(det.length >= 1 && Math.abs(det[0].s_m - 120) < 25, "détection sur le circuit");
+});
+
+// fichiers qui n'ont pas démarré en même temps (enregistrement lancé plus tôt ou plus tard) : le coup de feu doit être trouvé en temps ABSOLU
+test("coup de feu : consensus entre coureurs dont les fichiers démarrent à des heures différentes", () => {
+  const a = ride({ laps: 4, startS: 120, stand: 80 }), b = ride({ laps: 4, startS: 120, stand: 80 }).slice(40);   // b : fichier démarré 40 s plus tard (attente déjà commencée)
+  const D = race([a, b]); assert.match(D.categories[0].gun_source, /2 coureurs/); assert.equal(D.start_laps.length, 2, "tours de départ");
+  assert.ok(Math.abs(D.categories[0].gun_utc - (T0 + 80)) < 4, "gun " + (D.categories[0].gun_utc - T0));
 });
 
 test("pic de puissance = max de la moyenne sur 5 s dans le secteur (un pic d'1 s ne compte pas)", () => {

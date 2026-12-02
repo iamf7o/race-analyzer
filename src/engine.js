@@ -235,8 +235,17 @@
       let go = -1; for (let q = i; q <= i + 10 && q < n; q++) if (sp[q] > 1.5) { go = q; break; }
       if (go < 0) continue; let fast = false; for (let q = go; q <= go + 8 && q < n; q++) if (sp[q] > 4) { fast = true; break; }
       if (!fast) continue;
-      const sp0 = startPoint(tr, m, L, go - 1, { ...DEFAULTS, ...(P || {}) }); out.push({ t: tr.t[go - 1], s: sp0.s_m, i: go - 1, x: tr.x[go - 1], y: tr.y[go - 1], off: !!sp0.off_circuit, sp: sp0 }); i = go + 60;
+      const sp0 = startPoint(tr, m, L, go - 1, { ...DEFAULTS, ...(P || {}) }); out.push({ t: tr.t[go - 1], s: sp0.s_m, i: go - 1, x: tr.x[go - 1], y: tr.y[go - 1], off: !!sp0.off_circuit, sp: sp0 });
+      i = go + 60;
     }
+    // départ arrêté avec PAUSE AUTOMATIQUE du compteur : l'attente à la grille laisse un trou dans l'enregistrement (sans déplacement), puis ça repart vite à la reprise
+    for (let i = 1; i < n - 8 && tr.t[i] < tmax; i++) {
+      if (tr.t[i] - tr.t[i - 1] < 8 || Math.hypot(tr.x[i] - tr.x[i - 1], tr.y[i] - tr.y[i - 1]) > 25) continue;
+      let fast = false; for (let q = i + 1; q <= i + 8 && q < n; q++) if (sp[q] > 4) { fast = true; break; }
+      if (!fast || out.some((o) => Math.abs(o.t - tr.t[i]) < 30)) continue;
+      const sp0 = startPoint(tr, m, L, i, { ...DEFAULTS, ...(P || {}) }); out.push({ t: tr.t[i] - 1, s: sp0.s_m, i, x: tr.x[i], y: tr.y[i], off: !!sp0.off_circuit, sp: sp0, paused: true });
+    }
+    out.sort((a, b) => a.t - b.t);
     return out;
   }
   // consensus : l'instant partagé par le plus de coureurs (± win s) ; position = médiane circulaire
@@ -315,8 +324,9 @@
     for (const c of cats) {
       const mem = ctxs.filter((x) => x.cat && x.cat.id === c.id), info = { id: c.id, label: c.label, duration_min: c.duration_min, gun_utc: null, gun_local: "", gun_source: "non détecté", start_m: circStart, start_source: circStart !== null ? "circuit" : "non détecté", start_off: circOff ? [circOff.x, circOff.y] : null, n_riders: mem.length };
       if (c.gun_local_s !== null && isFinite(c.gun_local_s)) { info.gun_utc = dayBase + c.gun_local_s; info.gun_source = "saisi"; }
-      const cs = mem.length ? consensus(mem.map((x) => x.cands), L, 25, circOff || circStart) : null;
-      if (cs) { if (info.gun_utc === null) { info.gun_utc = mem[0].tr.t0 + cs.t; info.gun_source = "détecté (" + cs.n + " coureur" + (cs.n > 1 ? "s" : "") + ")"; } if (circStart === null) { info.start_m = Math.round(cs.s); info.start_source = "détecté"; if (cs.off) info.start_off = cs.xy; } }
+      // les départs détectés sont relatifs au début de CHAQUE fichier : on les passe en temps absolu avant de chercher le consensus entre coureurs
+      const cs = mem.length ? consensus(mem.map((x) => x.cands.map((c) => ({ ...c, t: c.t + x.tr.t0 }))), L, 25, circOff || circStart) : null;
+      if (cs) { if (info.gun_utc === null) { info.gun_utc = cs.t; info.gun_source = "détecté (" + cs.n + " coureur" + (cs.n > 1 ? "s" : "") + ")"; } if (circStart === null) { info.start_m = Math.round(cs.s); info.start_source = "détecté"; if (cs.off) info.start_off = cs.xy; } }
       if (info.gun_utc !== null) info.gun_local = hhmmss(info.gun_utc);
       catInfo[c.id] = info; out.categories.push(info);
     }
@@ -345,7 +355,7 @@
             sg = (C[0][0] - 1) * L + ci.start_m;
           } else { sg = suAtTime(su, t, gunRel); off = Math.abs(cdiff(pmod(sg, L), ci.start_m, L)); covered = C[0][0] * L - sg; }
           if (off > 60) rider.info.push("Pas sur la grille au coup de feu (écart " + Math.round(off) + " m) : tour de départ ignoré.");
-          else if (covered >= 100) t0lap = { k: C[0][0] - 1, sg, covered };
+          else if (covered >= Math.max(100, 0.5 * L)) t0lap = { k: C[0][0] - 1, sg, covered };   // départ APRÈS la ligne : presque un tour à couvrir ; départ juste AVANT la ligne (ex. Stains, ~105 m) : pas de tour de départ, T0 = passage de la ligne
         } else if (gunRel < t[0] - 5) rider.info.push("Le fichier commence après le coup de feu : tour de départ non analysé.");
         if (ci.duration_min) { const tend = gunRel + ci.duration_min * 60, f = C.findIndex((c) => c[1] >= tend); if (f >= 0) { C = C.slice(0, f + 1); finished = true; } else finished = false; }
       }
