@@ -280,8 +280,12 @@
   // puissance moyenne et pic (W) entre deux instants (secondes relatives) : échantillons enregistrés, zéros inclus (arrêts de pédalage)
   function powerStats(tr, ta, tb) {
     if (!tr.has_power) return { avg: null, peak: null, n: 0 };
-    let s = 0, n = 0, mx = 0; for (let i = bisectLeft(tr.t, ta); i < tr.n && tr.t[i] < tb; i++) { const v = tr.pw[i]; if (v === null) continue; s += v; n++; if (v > mx) mx = v; }
-    return n ? { avg: Math.round(s / n * 10) / 10, peak: Math.round(mx), n } : { avg: null, peak: null, n: 0 };
+    // pic = MAXIMUM de la puissance moyenne glissante sur 5 s à l'intérieur du secteur (un secteur de moins de 5 s : pic = moyenne)
+    const ts = [], vs = []; let s = 0; for (let i = bisectLeft(tr.t, ta); i < tr.n && tr.t[i] < tb; i++) { const v = tr.pw[i]; if (v === null) continue; ts.push(tr.t[i]); vs.push(v); s += v; }
+    const n = vs.length; if (!n) return { avg: null, peak: null, n: 0 };
+    const avg = s / n; let peak = avg, w0 = 0, ws = 0, found = false;
+    for (let j = 0; j < n; j++) { ws += vs[j]; while (ts[j] - ts[w0] > 5) { ws -= vs[w0]; w0++; } if (ts[j] - ts[w0] >= 4 && j - w0 >= 2) { const m = ws / (j - w0 + 1); if (!found || m > peak) { peak = m; found = true; } } }
+    return { avg: Math.round(avg * 10) / 10, peak: Math.round(peak), n };
   }
   function suAtTime(su, t, x) { const j = bisectLeft(t, x); if (j <= 0) return su[0]; if (j >= t.length) return su[t.length - 1]; const f = (x - t[j - 1]) / (t[j] - t[j - 1] || 1); return su[j - 1] + f * (su[j] - su[j - 1]); }
 

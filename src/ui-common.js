@@ -96,7 +96,15 @@
     const vb = svg.viewBox.baseVal, W = vb.width, H = vb.height; if (!view.w) Object.assign(view, { x: 0, y: 0, w: W, h: H });
     const M = U.PAN_MARGIN * W;   // on peut sortir du cadre de 30 % de la largeur de la trace, même au zoom minimal
     const clamp = () => { view.x = Math.min(Math.max(-M, view.x), W - view.w + M); view.y = Math.min(Math.max(-M, view.y), H - view.h + M); };
-    const apply = () => { clamp(); svg.setAttribute("viewBox", view.x + " " + view.y + " " + view.w + " " + view.h); };
+    const apply = () => {
+      clamp(); svg.setAttribute("viewBox", view.x + " " + view.y + " " + view.w + " " + view.h);
+      // pastilles, traits, flèches et textes gardent à peu près la même taille À L'ÉCRAN quand on zoome (sinon ils grossissent avec la carte)
+      const f = Math.max(view.w / W, 0.12); svg.dataset.k = f;
+      svg.querySelectorAll("[data-sw]").forEach((e) => e.setAttribute("stroke-width", (+e.dataset.sw * f).toFixed(2)));
+      svg.querySelectorAll("[data-r]").forEach((e) => e.setAttribute("r", (+e.dataset.r * f).toFixed(2)));
+      svg.querySelectorAll("[data-fs]").forEach((e) => (e.style.fontSize = (+e.dataset.fs * f).toFixed(2) + "px"));
+      svg.querySelectorAll("[data-zs]").forEach((e) => { const [x, y, a] = e.dataset.zs.split(",").map(Number); e.setAttribute("transform", `translate(${x},${y}) rotate(${a || 0}) scale(${f})`); });
+    };
     const zoomAt = (fx, fy, f) => { const nw = Math.min(W, Math.max(W / 16, view.w * f)), nh = nw * H / W; view.x += (view.w - nw) * fx; view.y += (view.h - nh) * fy; view.w = nw; view.h = nh; apply(); };
     apply();
     svg.addEventListener("wheel", (e) => { e.preventDefault(); const r = svg.getBoundingClientRect(); zoomAt((e.clientX - r.left) / r.width, (e.clientY - r.top) / r.height, e.deltaY < 0 ? 0.8 : 1.25); }, { passive: false });
