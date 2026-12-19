@@ -8,7 +8,7 @@
   "use strict";
   const ENGINE_VERSION = "0.1.0", SCHEMA_VERSION = 1;
   const R_EARTH = 6371008.8, DEG = Math.PI / 180;
-  const DEFAULTS = { back_m: 8, fwd_m: 40, accept_lateral_m: 25, flag_lateral_m: 10, noise_m: 3, crossing_max_lateral_m: 40, grid_m: 10, gap_warn_s: 3, gap_bad_s: 8, jump_ms: 25, unusable_lateral_m: 25, circuit_issue_share: 0.4 };
+  const DEFAULTS = { back_m: 8, fwd_m: 40, accept_lateral_m: 25, flag_lateral_m: 10, noise_m: 3, crossing_max_lateral_m: 40, grid_m: 10, end_extrap_m: 60, end_extrap_s: 30, gap_warn_s: 3, gap_bad_s: 8, jump_ms: 25, unusable_lateral_m: 25, circuit_issue_share: 0.4 };
 
   /* ---------- utilitaires ---------- */
   const median = (a) => { const b = a.filter(Number.isFinite).sort((x, y) => x - y); if (!b.length) return NaN; const m = b.length >> 1; return b.length % 2 ? b[m] : (b[m - 1] + b[m]) / 2; };
@@ -314,6 +314,9 @@
       if (tr.n < 10) { rider.status = "rejeté"; rider.warnings.push("Moins de 10 points exploitables."); continue; }
       const m = matchTrack(tr, ref, P), su = m.su, t = tr.t, cross = [], kmax = Math.floor(su[tr.n - 1] / L);
       for (let k = 0; k <= kmax; k++) { const tt = tAt(su, t, k * L); if (tt !== null) cross.push([k, tt]); }
+      // fichier arrêté juste avant la ligne (ex. Garmin stoppé à 30-50 m de l'arrivée) : dernier passage extrapolé à la vitesse de fin de fichier, signalé « estimé »
+      { const n = tr.n, kx = kmax + 1, rem = kx * L - su[n - 1], j5 = Math.max(0, bisectLeft(t, t[n - 1] - 15)), dtv = t[n - 1] - t[j5], vend = dtv > 0 ? (su[n - 1] - su[j5]) / dtv : 0;
+        if (cross.length >= 1 && rem > 0 && rem <= P.end_extrap_m && vend >= 1.5 && rem / vend <= P.end_extrap_s) { cross.push([kx, t[n - 1] + rem / vend, true]); rider.warnings.push("Le fichier s'arrête à " + Math.round(rem) + " m de la ligne : dernier passage estimé à la vitesse de fin de fichier (+" + (rem / vend).toFixed(0) + " s)."); } }
       if (cross.length < 2) { rider.status = "rejeté"; rider.warnings.push("Aucun tour complet détecté : la trace ne franchit pas deux fois la ligne (circuit différent ou fichier partiel)."); continue; }
       ctxs.push({ r, rider, cat, tr, m, su, t, cross, cands: standingStarts(tr, m, L, P) });
     }
@@ -385,7 +388,7 @@
       let latFlagged = 0, latFar = 0; for (let i = 0; i < tr.n; i++) if (m.lat[i] > P.accept_lateral_m) latFar++;
       for (let li = 0; li < C.length - 1; li++) {
         const [k, ta] = C[li], tb = C[li + 1][1], lapno = li + 1;
-        out.laps.push({ rider: r.id, lap: lapno, duration_s: tb - ta, start_s: ta, end_s: tb, abs_start: tr.t0 + ta, abs_end: tr.t0 + tb, start_local: hhmmss(tr.t0 + ta), power_avg_w: powerStats(tr, ta, tb).avg });
+        out.laps.push({ rider: r.id, lap: lapno, estimated_end: !!C[li + 1][2], duration_s: tb - ta, start_s: ta, end_s: tb, abs_start: tr.t0 + ta, abs_end: tr.t0 + tb, start_local: hhmmss(tr.t0 + ta), power_avg_w: powerStats(tr, ta, tb).avg });
         const grid = []; for (let g = 0; g <= L; g += P.grid_m) { const q = tAt(su, t, k * L + g); grid.push(q === null ? null : Math.round((q - ta) * 100) / 100); }
         (out.gaps[r.id] = out.gaps[r.id] || {})[lapno] = grid;
         for (const sec of sectors) { const sr = sectorRow(ctx, k, sec, lapno); if (sr) { if (sr.confidence.startsWith("à vérifier")) latFlagged++; out.results.push(sr); } }

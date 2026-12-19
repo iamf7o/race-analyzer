@@ -51,3 +51,7 @@ L'onglet *Secteurs* liste les lignes à examiner (case par ligne pour forcer l'i
 - `npm test` (tests unitaires) · `node build.js` (page autonome `dist/cx-analyzer.html`).
 - Dépôt Git : les GPX, les résultats de course et les pages partageables sont exclus par `.gitignore` (données personnelles).
 - Publication : le workflow `.github/workflows/pages.yml` déploie l'outil sur GitHub Pages (lancement manuel depuis l'onglet Actions, une fois Pages activé : voir `docs/GIT.md`).
+
+### Fichier arrêté avant la ligne
+
+Si un fichier s'arrête à moins de 60 m de la ligne (enregistrement coupé juste avant l'arrivée) alors que le coureur roule encore (≥ 1,5 m/s sur les 15 dernières secondes, passage prévu en moins de 30 s), le dernier passage de ligne est extrapolé à cette vitesse. Le tour est marqué `estimated_end`, signalé dans « Qualité des fichiers », affiché en point creux et exclu des statistiques (le classement le compte).
