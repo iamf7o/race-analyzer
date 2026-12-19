@@ -198,3 +198,14 @@ test("écart latéral systématique : alerte « circuit à revoir », pas d'excl
   const c = E.stripMeta(makeCircuit()), D = E.computeRace({ circuit: c, race: { name: "t" }, riders: [{ id: "a", name: "A", points: ride({ laps: 4, offset: [30, 0] }) }, { id: "b", name: "B", points: ride({ laps: 4, offset: [30, 0] }) }] });
   assert.ok(D.quality.circuit_alerts.length >= 1, "alertes " + D.quality.circuit_alerts.length); assert.equal(D.results.filter((r) => r.excluded_default).length, 0);
 });
+
+test("fichier arrêté à 30 m de la ligne : dernier passage estimé et signalé ; arrêt à 300 m : pas d'estimation", () => {
+  const c = E.stripMeta(makeCircuit()), full = ride({ laps: 4, startS: 120 }), go = (cut) => E.computeRace({ circuit: c, race: { name: "t", tz_offset_min: 60 }, riders: [{ id: "a", name: "A", points: full.slice(0, full.length - cut) }] });
+  const D0 = go(0), D1 = go(25), D2 = go(70);   // départ décalé de 120 m : cut = 25 points (6 m) → arrêt à 30 m avant la ligne ; 70 → 300 m
+  const n0 = D0.laps.length;
+  assert.equal(D1.laps.length, n0, "arrêt à 30 m de la ligne : même nombre de tours");
+  assert.ok(D1.laps[D1.laps.length - 1].estimated_end, "dernier tour marqué estimé");
+  assert.ok(Math.abs(D1.laps[D1.laps.length - 1].duration_s - D0.laps[n0 - 1].duration_s) < 1.5, "durée estimée proche du réel");
+  assert.equal(D2.laps.length, n0 - 1, "arrêt à 300 m de la ligne : pas d'estimation");
+  assert.ok(!D0.laps.some((l) => l.estimated_end));
+});
